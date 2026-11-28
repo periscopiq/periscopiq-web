@@ -1,0 +1,59 @@
+{
+  "name": "@periscopiq/web",
+  "version": "0.1.0",
+  "private": false,
+  "type": "module",
+  "description": "Privacy-first browser SDK for PeriscopIQ.",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sioakim/periscopiq.com.git",
+    "directory": "packages/sdk-web"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "AGENTS.md",
+    "llms.txt",
+    "cdn-integrity.json"
+  ],
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "require": "./dist/index.cjs"
+    },
+    "./web-vitals": {
+      "types": "./dist/web-vitals.d.ts",
+      "import": "./dist/web-vitals.js"
+    },
+    "./spa": {
+      "types": "./dist/spa.d.ts",
+      "import": "./dist/spa.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "unpkg": "./dist/index.iife.js",
+  "jsdelivr": "./dist/index.iife.js",
+  "scripts": {
+    "build": "node scripts/build.mjs && tsc -p tsconfig.build.json && tsc -p tsconfig.example.json",
+    "prepublishOnly": "pnpm build",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit",
+    "test": "pnpm build && vitest run",
+    "test:ci": "pnpm build && vitest run --reporter=default --reporter=json --outputFile=test-results/results.json"
+  },
+  "devDependencies": {
+    "@periscopiq/config": "workspace:*",
+    "@periscopiq/schemas": "workspace:*",
+    "@types/node": "^26.6.11",
+    "esbuild": "0.28.2",
+    "vitest": "4.1.12"
+  }
+}
