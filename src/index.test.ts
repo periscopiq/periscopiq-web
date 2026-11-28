@@ -3,17 +3,17 @@ import { createHash, webcrypto } from "node:crypto";
 import { runInNewContext } from "node:vm";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 
-import { validateBatch } from "@periscopiq/schemas";
+import { validateBatch } from "../test/vendor/schemas";
 import { sendFirstEvent } from "../examples/quickstart";
 import { VERSION, event, flush, init, optIn, optOut, recordWebSession, view } from "./index";
 import { assignCohortVariant, chooseWeightedVariant, variant } from "./experiments";
 import { startAutomaticViews } from "./spa";
 
 const fixture = JSON.parse(
-  readFileSync(new URL("../../schemas/fixtures/valid/zero-id-basic.json", import.meta.url), "utf8"),
+  readFileSync(new URL("../fixtures/valid/zero-id-basic.json", import.meta.url), "utf8"),
 ) as Record<string, unknown>;
 const experimentVectors = JSON.parse(
-  readFileSync(new URL("../../schemas/fixtures/experiment-variants.json", import.meta.url), "utf8"),
+  readFileSync(new URL("../fixtures/experiment-variants.json", import.meta.url), "utf8"),
 ) as {
   experimentKey: string;
   variants: { name: string; weight: number }[];
@@ -22,7 +22,7 @@ const experimentVectors = JSON.parse(
 const browserBundle = readFileSync(new URL("../dist/index.iife.js", import.meta.url), "utf8");
 const spaBundle = readFileSync(new URL("../dist/spa.iife.js", import.meta.url), "utf8");
 const webQuickstart = readFileSync(
-  new URL("../../../apps/docs/src/content/docs/get-started/web-quickstart.mdx", import.meta.url),
+  new URL("../docs/web-quickstart.mdx", import.meta.url),
   "utf8",
 );
 const cdnIntegrity = JSON.parse(

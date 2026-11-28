@@ -1,5 +1,5 @@
 {
-  "extends": "@periscopiq/config/tsconfig/node.json",
+  "extends": "./tsconfig.base.json",
   "compilerOptions": {
     "declaration": true,
     "emitDeclarationOnly": true,

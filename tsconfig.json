@@ -1,9 +1,9 @@
 {
-  "extends": "@periscopiq/config/tsconfig/node.json",
+  "extends": "./tsconfig.base.json",
   "compilerOptions": {
     "noEmit": true,
     "lib": ["ES2022", "DOM"],
     "types": ["node", "vitest/globals"]
   },
-  "include": ["src", "examples"]
+  "include": ["src", "examples", "test"]
 }

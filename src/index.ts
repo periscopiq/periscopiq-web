@@ -1,4 +1,4 @@
-import { MAX_BATCH_BYTES, MAX_EVENTS_PER_BATCH, sendBatch } from "@periscopiq/sdk-core";
+import { MAX_BATCH_BYTES, MAX_EVENTS_PER_BATCH, sendBatch } from "./vendor/sdk-core.js";
 
 export const VERSION = "0.1.0" as const;
 

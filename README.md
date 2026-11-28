@@ -1,146 +1,83 @@
 # `@periscopiq/web`
 
-Zero-ID browser SDK with no runtime dependencies. The core exposes ESM, CommonJS, and a
-script-tag IIFE (`PeriscopIQ`). Optional SPA tracking and Web Vitals are separately bundled to
-keep the core small.
+Browser SDK for [PeriscopIQ](https://periscopiq.com), privacy-first app analytics. It has no
+runtime dependencies and defaults to **Zero-ID** mode: no identifier is read, stored or derived,
+and timestamps are quantized to the minute. PeriscopIQ also offers an optional Anonymous Cohort
+mode, but the web core supports Zero-ID only.
 
-Coding agents (Claude Code, Cursor, Codex): read [`AGENTS.md`](./AGENTS.md) (also pointed to by
-[`llms.txt`](./llms.txt)). It is generated from `docs/sdk/spec.md` and the package's
-`agent-guide.json`; regenerate with `pnpm sdk:guides:generate` from the repository root.
+Documentation: https://docs.periscopiq.com
 
-## npm
+## Install
+
+Not yet published to npm. Until it is, install from source:
 
 ```sh
-npm install @periscopiq/web
+git clone https://github.com/periscopiq/periscopiq-web.git
+cd periscopiq-web
+npm ci
+npm run build   # outputs dist/
+npm pack        # produces a tarball you can `npm install` in your app
 ```
+
+Once published: `npm install @periscopiq/web`.
+
+## Usage
 
 ```ts
 import { init, view, feature, event, value, optOut, optIn } from "@periscopiq/web";
-import { variant } from "@periscopiq/web/experiments";
-import { startAutomaticViews } from "@periscopiq/web/spa";
-import { startWebVitals } from "@periscopiq/web/web-vitals";
 
 init({
   appId: "app_…",
-  ingestKey: "pq_ing_production_…",
+  ingestKey: "pq_ing_production_…", // write-only ingest key
   appVersion: "1.2.3",
 });
 
-view("checkout", { params: { source: "email" } });
+view("checkout");
 feature("new_checkout");
 event("purchase_completed");
 value("checkout_total", 42, { unit: "usd" });
-
-const checkoutVariant = variant("checkout_redesign", ["control", "treatment"], [1, 1]);
-event("checkout_completed", {
-  params: { experiment: "checkout_redesign", variant: checkoutVariant },
-});
-
-// Supply static route names. Never return user or resource identifiers.
-startAutomaticViews(
-  (name) => view(name),
-  (pathname) =>
-    pathname === "/checkout"
-      ? "page.checkout"
-      : pathname.startsWith("/orders/")
-        ? "page.orders.id"
-        : "page.other",
-);
-
-// Enable aggregate Web Vitals only when diagnostics are enabled for this app.
-startWebVitals((name, bucketedValue, unit) => value(name, bucketedValue, { unit }));
 ```
 
 `init` also accepts `endpoint`, `environment`, `batchSize`, `flushIntervalSeconds`, `locale`,
-`deviceClass`, `platform`, `osMajor`, and `debug`. `configure` is an alias for `init`. Zero-ID is the only mode
-supported by this web core. Events are volatile, held in memory, and sent in schema-validated
-`batch.v1` envelopes. GPC suppresses collection and delivery; `optOut()` clears pending events and
-`optIn()` cannot override GPC.
+`deviceClass`, `platform`, `osMajor`, and `debug`; `configure` is an alias.
 
-Regular flushes use authenticated `fetch`; hidden-page/page-exit flushes use `sendBeacon`, with
-`fetch({ keepalive: true })` when the browser refuses the beacon. Since `sendBeacon` cannot set
-authorization headers, it posts to `/v1/ingest/beacon` with a bounded `text/plain` body containing
-the ingest key, an idempotency UUID, and the unchanged JSON envelope. The worker immediately
-extracts these values in memory and runs the same auth, schema, privacy, quota, and queue pipeline;
-the key is never put in the URL or logged. Configure a write-only ingest key for the target
-environment; never use a management credential.
+Optional entry points:
 
-The web build and browser-global tests run through the normal workspace commands. To validate the
-bundle gate directly, run
-`pnpm --filter @periscopiq/web build`.
+- `@periscopiq/web/spa`: `startAutomaticViews` (supply a normalizer returning static route names,
+  never identifiers).
+- `@periscopiq/web/web-vitals`: `startWebVitals` (aggregate bucketed LCP/INP/CLS; accepted only
+  when diagnostics are enabled for the app).
+- `@periscopiq/web/experiments`: deterministic variant assignment helpers.
 
-The MCP-generated TypeScript example in `examples/mcp-generated.ts` is typechecked as part of that
-build, keeping the generated snippet aligned with the published Web SDK API.
+Behaviour notes:
 
-The SDK does not read user-agent strings or create/read cookies, localStorage, sessionStorage, or
-IndexedDB. It requests only the `platformVersion` user-agent client hint, reduces that to a major
-version in memory, and uses the low-entropy `mobile` bit for a coarse phone/desktop value. Where
-the hint is unavailable the OS major is `0`. It sends the app version and locale as coarse context.
+- Events are held in memory only and sent as `batch.v1` envelopes. The SDK does not set cookies
+  or use localStorage, sessionStorage or IndexedDB, and does not read user-agent strings.
+- `navigator.globalPrivacyControl === true` suppresses collection; `optIn()` cannot override it.
+  `optOut()` clears pending events. Persisting the visitor's choice is up to your app.
+- Regular flushes use `fetch`; page-exit flushes use `sendBeacon` with a `fetch({ keepalive })`
+  fallback.
 
-`startAutomaticViews` listens to `pushState`, `replaceState`, and `popstate`, including the
-initial route. It reads only `location.pathname`; query strings and fragments are not inspected.
-The default normalizer replaces every path segment with `id`; pass a normalizer for your
-application's static route vocabulary, ensuring it never returns identifiers or user-provided
-values. Identical normalized route names are deduplicated.
+See [`docs/web-quickstart.mdx`](./docs/web-quickstart.mdx) for the quickstart and script-tag
+usage. For the script-tag build, use the versioned URL and the SHA-384 value from
+[`cdn-integrity.json`](./cdn-integrity.json). Because the package is not yet on npm, the CDN
+URLs in the quickstart will not resolve until it is published.
 
-`startWebVitals` observes LCP, INP and CLS and reports fixed bucket representatives on page hide.
-It does not send raw measurements. LCP/INP are `ms` duration diagnostics; CLS is a unitless
-`score`. Ingest validates the exact metric-specific buckets and requires the app's diagnostics
-opt-in. The dashboard Performance view displays small-count-suppressed histogram estimates for
-LCP/INP and a bucket-representative average for CLS, not raw samples.
+Coding agents: see [`AGENTS.md`](./AGENTS.md) and [`llms.txt`](./llms.txt). They were generated
+in the PeriscopIQ monorepo, and links in them to other docs may point to a private repository.
 
-## Script-tag CDN
-
-Use the immutable versioned URL and its matching SHA-384 value from
-[`cdn-integrity.json`](./cdn-integrity.json). For version `0.1.0`:
-
-```html
-<script
-  src="https://cdn.jsdelivr.net/npm/@periscopiq/web@0.1.0/dist/index.iife.js"
-  integrity="sha384-kdn/G5s4mZqydJbQkAHtkEgmNiis6zJWlRj31AIcEfscWWDYoDOxCu7isVbcQtic"
-  crossorigin="anonymous"
-></script>
-<script
-  src="https://cdn.jsdelivr.net/npm/@periscopiq/web@0.1.0/dist/spa.iife.js"
-  integrity="sha384-aMSgpmxlgOuE/tahRoUlWw5eP8DzmDH683id8mIv9M1CFg3dLHsjQaJSH0F67YR8"
-  crossorigin="anonymous"
-></script>
-<script
-  src="https://cdn.jsdelivr.net/npm/@periscopiq/web@0.1.0/dist/web-vitals.iife.js"
-  integrity="sha384-gUHpqYk2z6fGLoN/MEVUaKAQ6XBTAqFERmzt11ziIDbLT1KkcAuuK1LW5FXDn7jI"
-  crossorigin="anonymous"
-></script>
-<script>
-  PeriscopIQ.init({ appId: "app_…", ingestKey: "pq_ing_production_…", appVersion: "1.2.3" });
-  PeriscopIQSPA.startAutomaticViews((name) => PeriscopIQ.view(name));
-  PeriscopIQWebVitals.startWebVitals((name, bucketedValue, unit) =>
-    PeriscopIQ.value(name, bucketedValue, { unit }),
-  );
-</script>
-```
-
-Use only a versioned CDN URL with the SRI value generated for that exact file. The build updates
-`cdn-integrity.json` whenever the browser scripts change.
-
-## Publishing
-
-Configure npm trusted publishing for `sioakim/periscopiq.com` and the
-`.github/workflows/publish-web-sdk.yml` workflow. After the `main` commit is CI-green, dispatch
-**Publish Web SDK** from `main`. The workflow runs package lint, typecheck and tests, then invokes:
+## Development
 
 ```sh
-npm publish --access public --provenance
+npm ci
+npm run typecheck
+npm test        # builds, then runs vitest
 ```
 
-`prepublishOnly` rebuilds all entry points and refreshes the integrity manifest. GitHub Actions
-uses npm OIDC trusted publishing; no long-lived npm token is stored. The workflow rejects
-non-`main` refs. Never publish from a working branch or with provenance disabled.
+The build enforces a gzipped IIFE core size below 3 KiB and refreshes `cdn-integrity.json`.
+`src/vendor/` and `test/vendor/` hold files vendored from the PeriscopIQ monorepo (protocol core
+and, for tests only, wire schemas); `fixtures/` holds golden test fixtures.
 
-## Build and tests
+## Licence
 
-```sh
-pnpm --filter @periscopiq/web build
-pnpm --filter @periscopiq/web exec vitest run
-```
-
-The build enforces a gzipped IIFE core size below 3 KiB. Optional modules are separate bundles.
+MIT, Copyright (c) 2026 PeriscopIQ. See [LICENSE](./LICENSE).

@@ -7,8 +7,7 @@
   "description": "Privacy-first browser SDK for PeriscopIQ.",
   "repository": {
     "type": "git",
-    "url": "https://github.com/sioakim/periscopiq.com.git",
-    "directory": "packages/sdk-web"
+    "url": "git+https://github.com/periscopiq/periscopiq-web.git"
   },
   "files": [
     "dist",
@@ -49,18 +48,20 @@
   "jsdelivr": "./dist/index.iife.js",
   "scripts": {
     "build": "node scripts/build.mjs && tsc -p tsconfig.build.json && tsc -p tsconfig.example.json",
-    "prepublishOnly": "pnpm build",
-    "lint": "eslint .",
-    "typecheck": "tsc --noEmit",
-    "test": "pnpm build && vitest run",
-    "test:ci": "pnpm build && vitest run --reporter=default --reporter=json --outputFile=test-results/results.json"
+    "prepublishOnly": "npm run build",
+    "typecheck": "npm run build && tsc --noEmit",
+    "test": "npm run build && vitest run",
+    "test:ci": "npm run build && vitest run --reporter=default --reporter=json --outputFile=test-results/results.json"
   },
   "devDependencies": {
-    "@periscopiq/config": "workspace:*",
-    "@periscopiq/sdk-core": "workspace:*",
-    "@periscopiq/schemas": "workspace:*",
     "@types/node": "^26.6.11",
     "esbuild": "0.28.2",
-    "vitest": "4.1.12"
+    "typescript": "^5.9.0",
+    "vitest": "4.1.12",
+    "zod": "4.6.7"
+  },
+  "homepage": "https://github.com/periscopiq/periscopiq-web#readme",
+  "bugs": {
+    "url": "https://github.com/periscopiq/periscopiq-web/issues"
   }
 }
