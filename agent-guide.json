@@ -30,6 +30,10 @@
       ["flushIntervalSeconds", "Integer 1–600."],
       ["locale", "Defaults to `navigator.language`."],
       ["deviceClass", "Coarse class override; normally omitted."],
+      [
+        "platform",
+        "Optional coarse desktop platform for Electron/Tauri adapters; defaults to `web`."
+      ],
       ["osMajor", "Major OS version override; normally omitted."],
       ["debug", "`true` captures events locally and sends nothing (capture-only)."]
     ],

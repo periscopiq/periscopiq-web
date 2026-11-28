@@ -6,11 +6,19 @@ import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { validateBatch } from "@periscopiq/schemas";
 import { sendFirstEvent } from "../examples/quickstart";
 import { VERSION, event, flush, init, optIn, optOut, recordWebSession, view } from "./index";
+import { assignCohortVariant, chooseWeightedVariant, variant } from "./experiments";
 import { startAutomaticViews } from "./spa";
 
 const fixture = JSON.parse(
   readFileSync(new URL("../../schemas/fixtures/valid/zero-id-basic.json", import.meta.url), "utf8"),
 ) as Record<string, unknown>;
+const experimentVectors = JSON.parse(
+  readFileSync(new URL("../../schemas/fixtures/experiment-variants.json", import.meta.url), "utf8"),
+) as {
+  experimentKey: string;
+  variants: { name: string; weight: number }[];
+  vectors: { clientCohortHash: string; digest: string; variant: string }[];
+};
 const browserBundle = readFileSync(new URL("../dist/index.iife.js", import.meta.url), "utf8");
 const spaBundle = readFileSync(new URL("../dist/spa.iife.js", import.meta.url), "utf8");
 const webQuickstart = readFileSync(
@@ -113,6 +121,54 @@ describe("@periscopiq/web", () => {
       },
       events: [{ type: "view", name: "checkout", params: { source: "email" } }],
     });
+  });
+
+  it("uses the shared Cohort bucketing vectors and preserves weighted splits at 100k samples", async () => {
+    for (const vector of experimentVectors.vectors) {
+      await expect(
+        assignCohortVariant(
+          vector.clientCohortHash,
+          experimentVectors.experimentKey,
+          experimentVectors.variants,
+        ),
+      ).resolves.toBe(vector.variant);
+    }
+
+    const names = experimentVectors.variants.map(({ name }) => name);
+    const weights = experimentVectors.variants.map(({ weight }) => weight);
+    const counts = new Map(names.map((name) => [name, 0]));
+    let state = 0x12345678;
+    for (let index = 0; index < 100_000; index += 1) {
+      state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0;
+      const selected = chooseWeightedVariant(state / 2 ** 32, names, weights);
+      counts.set(selected, counts.get(selected)! + 1);
+    }
+    for (const { name, weight } of experimentVectors.variants) {
+      const observed = counts.get(name)!;
+      const expected = 100_000 * weight;
+      const tolerance = 5 * Math.sqrt(100_000 * weight * (1 - weight));
+      expect(Math.abs(observed - expected)).toBeLessThan(tolerance);
+    }
+  });
+
+  it("assigns once per Zero-ID launch and sends one parameterized exposure", async () => {
+    init(config);
+    const variants = ["control", "treatment"];
+    const first = variant("checkout_redesign", variants, [1, 1]);
+    expect(variant("checkout_redesign", variants, [1, 1])).toBe(first);
+    await flush();
+
+    const requestBody = fetchMock.mock.calls[0]?.[1]?.body;
+    if (typeof requestBody !== "string") throw new TypeError("expected a JSON request body");
+    const body = JSON.parse(requestBody) as { events: Array<Record<string, unknown>> };
+    expect(body.events).toEqual([
+      {
+        type: "event",
+        name: "experiment.exposure",
+        ts: expect.any(Number) as unknown,
+        params: { experiment: "checkout_redesign", variant: first },
+      },
+    ]);
   });
 
   it("transmits only a referrer hostname and the three allow-listed UTM values", async () => {

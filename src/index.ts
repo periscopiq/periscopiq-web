@@ -1,13 +1,13 @@
+import { MAX_BATCH_BYTES, MAX_EVENTS_PER_BATCH, sendBatch } from "@periscopiq/sdk-core";
+
 export const VERSION = "0.1.0" as const;
 
 const APP_ID = /^app_[A-Za-z0-9_-]{8,64}$/;
 const NAME = /^[a-z][a-z0-9_.]{0,63}$/;
 const LOCALE = /^[a-z]{2,3}(?:-[A-Za-z]{2,4}){0,3}$/;
-const MAX_EVENTS = 100;
+const MAX_EVENTS = MAX_EVENTS_PER_BATCH;
 const MAX_QUEUE_BATCHES = 10;
 const MAX_PARAM_COUNT = 10;
-const MAX_BATCH_BYTES = 64 * 1024;
-const MAX_SEND_ATTEMPTS = 5;
 
 type ParamValue = string | number | boolean;
 export type WebPageContext = {
@@ -39,7 +39,7 @@ type WireEvent =
 export type WebSessionEvent = Extract<WireEvent, { type: "session" }>;
 type DeviceClass = "phone" | "tablet" | "desktop" | "tv" | "watch" | "headset";
 type Context = {
-  platform: "web";
+  platform: "web" | "macos" | "windows" | "linux";
   osMajor: number;
   deviceClass: DeviceClass;
   appVersion: string;
@@ -73,6 +73,7 @@ type BrowserGlobals = {
 export type InitOptions = {
   appId: string;
   appVersion: string;
+  platform?: Context["platform"];
   endpoint?: string;
   environment?: "production" | "testflight" | "debug";
   batchSize?: number;
@@ -100,7 +101,6 @@ let flushing = false;
 let pendingBatch: PendingBatch | undefined;
 let interval: ReturnType<typeof setInterval> | undefined;
 let removeListeners: (() => void) | undefined;
-
 const browser = (): BrowserGlobals => globalThis;
 
 const gpc = (): boolean => {
@@ -125,24 +125,6 @@ function cleanup(): void {
   removeListeners = undefined;
 }
 
-function retryDelay(attempt: number): number {
-  const maximum = Math.min(500 * 2 ** (attempt - 1), 30_000);
-  return Math.floor(Math.random() * maximum);
-}
-
-function retryAfterMs(response: Response): number | undefined {
-  const value = response.headers.get("retry-after");
-  if (value === null) return undefined;
-  const seconds = Number(value);
-  if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1000;
-  const date = Date.parse(value);
-  return Number.isNaN(date) ? undefined : Math.max(0, date - Date.now());
-}
-
-function wait(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 function makeContext(options: InitOptions, ua: UserAgentData | undefined): Context {
   const nav = browser().navigator;
   const locale = options.locale ?? nav?.language;
@@ -154,7 +136,7 @@ function makeContext(options: InitOptions, ua: UserAgentData | undefined): Conte
     throw new TypeError("invalid osMajor");
   }
   return {
-    platform: "web",
+    platform: options.platform ?? "web",
     osMajor,
     deviceClass: options.deviceClass ?? (ua?.mobile === true ? "phone" : "desktop"),
     appVersion: options.appVersion,
@@ -392,47 +374,25 @@ export async function flush(pageExit = false): Promise<void> {
         return;
       }
     }
-    for (let attempt = 1; attempt <= MAX_SEND_ATTEMPTS; attempt += 1) {
-      if (pendingBatch !== batch || optedOut || stopped) break;
-      try {
-        const response = await browser().fetch?.(active.endpoint, {
-          method: "POST",
-          headers: {
-            authorization: `Bearer ${active.apiKey}`,
-            "content-type": "application/json",
-            "idempotency-key": idempotencyKey,
-          },
-          body: payload,
-          keepalive: true,
-        });
-        if (response === undefined) throw new Error("no fetch");
-        if (response.status === 202) {
-          pendingBatch = undefined;
-          break;
-        }
-        if (response.status === 401) {
-          stopped = true;
-          events = [];
-          diagnostic("bad key");
-          break;
-        }
-        if (attempt < MAX_SEND_ATTEMPTS && (response.status === 429 || response.status >= 500)) {
-          await wait(
-            response.status === 429
-              ? (retryAfterMs(response) ?? retryDelay(attempt))
-              : retryDelay(attempt),
-          );
-          continue;
-        }
-        diagnostic("dropped");
-        break;
-      } catch {
-        if (attempt < MAX_SEND_ATTEMPTS) {
-          await wait(retryDelay(attempt));
-          continue;
-        }
-        diagnostic("dropped");
-      }
+    const result = await sendBatch({
+      url: active.endpoint,
+      apiKey: active.apiKey,
+      idempotencyKey,
+      body: payload,
+      transport: async ({ url, init }) => {
+        const response = await browser().fetch?.(url, init);
+        if (response === undefined) throw new Error("fetch unavailable");
+        return response;
+      },
+      shouldContinue: () => pendingBatch === batch && !optedOut && !stopped,
+    });
+    if (result === "accepted") pendingBatch = undefined;
+    if (result === "unauthorized") {
+      stopped = true;
+      events = [];
+      diagnostic("bad key");
+    } else if (result === "dropped") {
+      diagnostic("dropped");
     }
     if (pendingBatch === batch) pendingBatch = undefined;
   } finally {
@@ -460,4 +420,14 @@ export function optIn(): void {
   if (browser().navigator?.globalPrivacyControl !== true) optedOut = false;
 }
 
-export default { init, configure, view, feature, event, value, flush, optOut, optIn };
+export default {
+  init,
+  configure,
+  view,
+  feature,
+  event,
+  value,
+  flush,
+  optOut,
+  optIn,
+};

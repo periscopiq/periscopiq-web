@@ -2,6 +2,7 @@
   "name": "@periscopiq/web",
   "version": "0.1.0",
   "private": false,
+  "license": "MIT",
   "type": "module",
   "description": "Privacy-first browser SDK for PeriscopIQ.",
   "repository": {
@@ -11,6 +12,7 @@
   },
   "files": [
     "dist",
+    "LICENSE",
     "README.md",
     "AGENTS.md",
     "llms.txt",
@@ -33,6 +35,10 @@
       "types": "./dist/spa.d.ts",
       "import": "./dist/spa.js"
     },
+    "./experiments": {
+      "types": "./dist/experiments.d.ts",
+      "import": "./dist/experiments.js"
+    },
     "./package.json": "./package.json"
   },
   "publishConfig": {
@@ -51,6 +57,7 @@
   },
   "devDependencies": {
     "@periscopiq/config": "workspace:*",
+    "@periscopiq/sdk-core": "workspace:*",
     "@periscopiq/schemas": "workspace:*",
     "@types/node": "^26.6.11",
     "esbuild": "0.28.2",

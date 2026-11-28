@@ -54,6 +54,12 @@ await Promise.all([
     globalName: "PeriscopIQSPA",
     outfile: new URL("spa.iife.js", outputDirectory).pathname,
   }),
+  build({
+    ...shared("../src/experiments.ts"),
+    bundle: false,
+    format: "esm",
+    outfile: new URL("experiments.js", outputDirectory).pathname,
+  }),
 ]);
 
 const gzipBytes = gzipSync(readFileSync(new URL("index.iife.js", outputDirectory))).byteLength;

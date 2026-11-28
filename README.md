@@ -16,6 +16,7 @@ npm install @periscopiq/web
 
 ```ts
 import { init, view, feature, event, value, optOut, optIn } from "@periscopiq/web";
+import { variant } from "@periscopiq/web/experiments";
 import { startAutomaticViews } from "@periscopiq/web/spa";
 import { startWebVitals } from "@periscopiq/web/web-vitals";
 
@@ -29,6 +30,11 @@ view("checkout", { params: { source: "email" } });
 feature("new_checkout");
 event("purchase_completed");
 value("checkout_total", 42, { unit: "usd" });
+
+const checkoutVariant = variant("checkout_redesign", ["control", "treatment"], [1, 1]);
+event("checkout_completed", {
+  params: { experiment: "checkout_redesign", variant: checkoutVariant },
+});
 
 // Supply static route names. Never return user or resource identifiers.
 startAutomaticViews(
@@ -46,7 +52,7 @@ startWebVitals((name, bucketedValue, unit) => value(name, bucketedValue, { unit 
 ```
 
 `init` also accepts `endpoint`, `environment`, `batchSize`, `flushIntervalSeconds`, `locale`,
-`deviceClass`, `osMajor`, and `debug`. `configure` is an alias for `init`. Zero-ID is the only mode
+`deviceClass`, `platform`, `osMajor`, and `debug`. `configure` is an alias for `init`. Zero-ID is the only mode
 supported by this web core. Events are volatile, held in memory, and sent in schema-validated
 `batch.v1` envelopes. GPC suppresses collection and delivery; `optOut()` clears pending events and
 `optIn()` cannot override GPC.
