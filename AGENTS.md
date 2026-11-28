@@ -75,7 +75,7 @@ The method surface below is the cross-SDK contract from `docs/sdk/spec.md` §1.1
 
 ## 5. Naming rules and limits
 
-Copied from [`docs/sdk/spec.md`](https://github.com/sioakim/periscopiq.com/blob/main/docs/sdk/spec.md) §1.3, which is binding. An event that
+Copied from [SDK spec](https://docs.periscopiq.com) §1.3, which is binding. An event that
 breaks these rules is dropped by the SDK or rejected by ingest.
 
 Everything the SDK accepts at the API boundary MUST conform to the wire-schema limits. The
@@ -91,7 +91,7 @@ schema constants in `packages/schemas` are authoritative:
 - Params: at most 10 per event (`MAX_PARAMS_PER_EVENT`); key ≤ 32 characters
   (`MAX_PARAM_KEY_LENGTH`); string value ≤ 100 UTF-16 code units (`MAX_PARAM_VALUE_LENGTH`);
   number/boolean values (finite numbers only). Numbers follow the ingest field policy
-  ([`E_PARAM_VALUE`](https://github.com/sioakim/periscopiq.com/blob/main/docs/ingest/api.md#e_param_value)): integers below 2^24 (16,777,216) and
+  ([`E_PARAM_VALUE`](https://docs.periscopiq.com)): integers below 2^24 (16,777,216) and
   non-integer floats with |v| ≤ 1e12. Larger integers look like identifiers (phone numbers,
   IPv4-as-integer) and are rejected.
 - **Number conventions:** send durations in **seconds** (unit `s`; integers cover up to
@@ -165,7 +165,7 @@ The SDK itself, per `docs/sdk/spec.md` §10, MUST NEVER:
 | How enabled     | Default for every app                                                       | Granted and recorded server-side per app; the SDK never switches modes itself |
 
 This SDK supports Zero-ID only. Do not configure Cohort mode. Never add parameters that
-re-identify people in either mode. Binding rules: [`docs/privacy/spec.md`](https://github.com/sioakim/periscopiq.com/blob/main/docs/privacy/spec.md).
+re-identify people in either mode. Binding rules: [privacy spec](https://docs.periscopiq.com).
 
 ## 8. Instrumentation plan
 
@@ -195,4 +195,4 @@ value("checkout_total", 42, { unit: "usd", params: { currency: "eur" } });
 4. Fix every rejection (naming, limits, forbidden data) and re-run until none remain.
 5. Switch `environment` back to the real value for release builds.
 
-Reference: [ingest API](https://github.com/sioakim/periscopiq.com/blob/main/docs/ingest/api.md), [SDK spec](https://github.com/sioakim/periscopiq.com/blob/main/docs/sdk/spec.md).
+Reference: [ingest API](https://docs.periscopiq.com), [SDK spec](https://docs.periscopiq.com).

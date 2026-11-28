@@ -63,8 +63,8 @@ usage. For the script-tag build, use the versioned URL and the SHA-384 value fro
 [`cdn-integrity.json`](./cdn-integrity.json). Because the package is not yet on npm, the CDN
 URLs in the quickstart will not resolve until it is published.
 
-Coding agents: see [`AGENTS.md`](./AGENTS.md) and [`llms.txt`](./llms.txt). They were generated
-in the PeriscopIQ monorepo, and links in them to other docs may point to a private repository.
+Coding agents: see [`AGENTS.md`](./AGENTS.md) and [`llms.txt`](./llms.txt). Full documentation
+is at https://docs.periscopiq.com.
 
 ## Development
 
