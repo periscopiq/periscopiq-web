@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createHash, webcrypto } from "node:crypto";
 import { runInNewContext } from "node:vm";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
@@ -6,19 +6,12 @@ import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { validateBatch } from "../test/vendor/schemas";
 import { sendFirstEvent } from "../examples/quickstart";
 import { VERSION, event, flush, init, optIn, optOut, recordWebSession, view } from "./index";
-import { assignCohortVariant, chooseWeightedVariant, variant } from "./experiments";
+import { chooseWeightedVariant, variant } from "./experiments";
 import { startAutomaticViews } from "./spa";
 
 const fixture = JSON.parse(
   readFileSync(new URL("../fixtures/valid/zero-id-basic.json", import.meta.url), "utf8"),
 ) as Record<string, unknown>;
-const experimentVectors = JSON.parse(
-  readFileSync(new URL("../fixtures/experiment-variants.json", import.meta.url), "utf8"),
-) as {
-  experimentKey: string;
-  variants: { name: string; weight: number }[];
-  vectors: { clientCohortHash: string; digest: string; variant: string }[];
-};
 const browserBundle = readFileSync(new URL("../dist/index.iife.js", import.meta.url), "utf8");
 const spaBundle = readFileSync(new URL("../dist/spa.iife.js", import.meta.url), "utf8");
 const webQuickstart = readFileSync(
@@ -31,7 +24,7 @@ const cdnIntegrity = JSON.parse(
 
 const config = {
   appId: "app_test000000000000000000000000",
-  apiKey: "pq_ing_production_123456789012345678901234",
+  ingestKey: "pq_ing_production_123456789012345678901234",
   appVersion: "1.2.3",
   endpoint: "https://ingest.example.test/v1/ingest",
 };
@@ -43,6 +36,7 @@ const beacon = vi.fn((_url: string, _body: BodyInit) => true);
 const fetchMock = vi.fn((_input: RequestInfo | URL, _init?: RequestInit) =>
   Promise.resolve(new Response(null, { status: 202 })),
 );
+const highEntropyHints = vi.fn(() => Promise.resolve({ platformVersion: "17.3.0" }));
 
 function installBrowser(gpc = false): void {
   handlers.clear();
@@ -51,7 +45,7 @@ function installBrowser(gpc = false): void {
     globalPrivacyControl: gpc,
     userAgentData: {
       mobile: true,
-      getHighEntropyValues: vi.fn(() => Promise.resolve({ platformVersion: "17.3.0" })),
+      getHighEntropyValues: highEntropyHints,
     },
     sendBeacon: beacon,
   });
@@ -81,6 +75,7 @@ describe("@periscopiq/web", () => {
     vi.useFakeTimers();
     vi.resetAllMocks();
     installBrowser();
+    optIn();
   });
 
   afterEach(() => {
@@ -96,6 +91,19 @@ describe("@periscopiq/web", () => {
       const actual = `sha384-${createHash("sha384").update(bundle).digest("base64")}`;
       expect(actual).toBe(expected);
     }
+    expect(webQuickstart).toContain(`integrity="${cdnIntegrity.scripts["index.iife.js"]}"`);
+    expect(webQuickstart).toContain(`integrity="${cdnIntegrity.scripts["spa.iife.js"]}"`);
+  });
+
+  it("builds declaration files for every public entry point", () => {
+    for (const filename of [
+      "index.d.ts",
+      "spa.d.ts",
+      "web-vitals.d.ts",
+      "experiments.d.ts",
+    ]) {
+      expect(existsSync(new URL(`../dist/${filename}`, import.meta.url))).toBe(true);
+    }
   });
 
   it("builds Zero-ID batches accepted by the shared schema and fixture contract", async () => {
@@ -106,6 +114,7 @@ describe("@periscopiq/web", () => {
     expect(validateBatch(fixture).ok).toBe(true);
     const requestBody = fetchMock.mock.calls[0]?.[1]?.body;
     if (typeof requestBody !== "string") throw new TypeError("expected a JSON request body");
+    expect(fetchMock.mock.calls[0]?.[1]?.redirect).toBe("error");
     const body = JSON.parse(requestBody) as Record<string, unknown>;
     expect(validateBatch(body).ok).toBe(true);
     expect(body).toMatchObject({
@@ -114,28 +123,66 @@ describe("@periscopiq/web", () => {
       sdk: { name: "@periscopiq/web", version: "0.1.0" },
       context: {
         platform: "web",
-        osMajor: 17,
-        deviceClass: "phone",
+        osMajor: 0,
+        deviceClass: "other",
         appVersion: "1.2.3",
         locale: "en-US",
       },
       events: [{ type: "view", name: "checkout", params: { source: "email" } }],
     });
+    expect(highEntropyHints).not.toHaveBeenCalled();
   });
 
-  it("uses the shared Cohort bucketing vectors and preserves weighted splits at 100k samples", async () => {
-    for (const vector of experimentVectors.vectors) {
-      await expect(
-        assignCohortVariant(
-          vector.clientCohortHash,
-          experimentVectors.experimentKey,
-          experimentVectors.variants,
-        ),
-      ).resolves.toBe(vector.variant);
-    }
+  it.each([
+    ["zh-Hant-TW", "zh-TW"],
+    ["sr-Latn-RS", "sr-RS"],
+    ["en-UK", "en-GB"],
+    ["en-u-ca-gregory", "en"],
+    ["en-419", "en"],
+    ["en-ZZ", "en"],
+    ["en-EU", "en"],
+  ])("normalizes locale %s to language and explicit alpha-2 region", async (locale, expected) => {
+    init({ ...config, locale });
+    view("locale_check");
+    await flush();
+    const body = JSON.parse(fetchMock.mock.calls[0]?.[1]?.body as string) as {
+      context: { locale: string };
+    };
+    expect(body.context.locale).toBe(expected);
+  });
 
-    const names = experimentVectors.variants.map(({ name }) => name);
-    const weights = experimentVectors.variants.map(({ weight }) => weight);
+  it("uses unavailable sentinels without reading device-class or OS fingerprinting hints", async () => {
+    init({ ...config, locale: "zh-Hant" });
+    view("locale_check");
+    await flush();
+    const body = JSON.parse(fetchMock.mock.calls[0]?.[1]?.body as string) as {
+      context: { locale: string; deviceClass: string; osMajor: number };
+    };
+    expect(body.context).toMatchObject({ locale: "zh", deviceClass: "other", osMajor: 0 });
+    expect(highEntropyHints).not.toHaveBeenCalled();
+  });
+
+  it("rejects unsafe endpoints and unknown init options", () => {
+    expect(() => init({ ...config, endpoint: "http://ingest.example.test/v1/ingest" })).toThrow(
+      "invalid endpoint",
+    );
+    expect(() => init({ ...config, endpoint: "https://ingest.example.test/v1/ingest?token=x" })).toThrow(
+      "invalid endpoint",
+    );
+    expect(() =>
+      init({ ...config, extra: true } as Parameters<typeof init>[0]),
+    ).toThrow("bad init option");
+  });
+
+  it("validates weighted assignment inputs and preserves splits at 100k samples", () => {
+    const names = ["control", "treatment"];
+    const weights = [0.8, 0.2];
+    expect(chooseWeightedVariant(0, names, weights)).toBe("control");
+    expect(chooseWeightedVariant(1, names, weights)).toBe("treatment");
+    expect(() => chooseWeightedVariant(Number.NaN, names, weights)).toThrow(RangeError);
+    expect(() => chooseWeightedVariant(0.5, names, [Number.MAX_VALUE, Number.MAX_VALUE])).toThrow(
+      "invalid variant weights",
+    );
     const counts = new Map(names.map((name) => [name, 0]));
     let state = 0x12345678;
     for (let index = 0; index < 100_000; index += 1) {
@@ -143,7 +190,8 @@ describe("@periscopiq/web", () => {
       const selected = chooseWeightedVariant(state / 2 ** 32, names, weights);
       counts.set(selected, counts.get(selected)! + 1);
     }
-    for (const { name, weight } of experimentVectors.variants) {
+    for (const [index, name] of names.entries()) {
+      const weight = weights[index]!;
       const observed = counts.get(name)!;
       const expected = 100_000 * weight;
       const tolerance = 5 * Math.sqrt(100_000 * weight * (1 - weight));
@@ -169,6 +217,20 @@ describe("@periscopiq/web", () => {
         params: { experiment: "checkout_redesign", variant: first },
       },
     ]);
+  });
+
+  it("bounds per-page experiment assignment memory", () => {
+    init({ ...config, debug: true });
+    let overflowed = false;
+    for (let index = 0; index < 1_001; index += 1) {
+      try {
+        variant(`bounded_${index}`, ["control", "treatment"], [1, 1]);
+      } catch (error) {
+        overflowed = error instanceof RangeError;
+        break;
+      }
+    }
+    expect(overflowed).toBe(true);
   });
 
   it("transmits only a referrer hostname and the three allow-listed UTM values", async () => {
@@ -259,6 +321,49 @@ describe("@periscopiq/web", () => {
     expect(storageWrites).not.toHaveBeenCalled();
   });
 
+  it("bounds aggregate-session buffering while a request is stalled", async () => {
+    beacon.mockReturnValue(false);
+    let resolveFirst!: (response: Response) => void;
+    fetchMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveFirst = resolve;
+        }),
+    );
+    init({ ...config, batchSize: 1 });
+    const session = {
+      type: "session" as const,
+      ts: 1_764_145_200,
+      durationBucket: "lt10s" as const,
+      viewsBucket: "1" as const,
+      entryPage: "/home",
+      exitPage: "/home",
+    };
+    recordWebSession(session);
+    for (let index = 0; index < 1_000; index += 1) recordWebSession(session);
+
+    resolveFirst(new Response(null, { status: 202 }));
+    for (let turn = 0; turn < 60; turn += 1) await Promise.resolve();
+
+    expect(fetchMock).toHaveBeenCalledTimes(11);
+  });
+
+  it("drops identifier-like params, unsafe web context and unknown event options", async () => {
+    init(config);
+    view("safe_view");
+    event("unsafe", { params: { email: "person@example.test" } });
+    event("unsafe_ip", { params: { source: "2001:db8::1" } });
+    view("unsafe_path", { web: { path: "/orders/12345678" } });
+    event("unknown_option", { unit: "item" } as Parameters<typeof event>[1]);
+    await flush();
+
+    const requestBody = fetchMock.mock.calls[0]?.[1]?.body;
+    if (typeof requestBody !== "string") throw new TypeError("expected a JSON request body");
+    const body = JSON.parse(requestBody) as { events: Array<{ name: string }> };
+    expect(body.events.map(({ name }) => name)).toEqual(["safe_view"]);
+    expect(requestBody).not.toContain("person@example.test");
+  });
+
   it("executes the Web quickstart sample and sends its first event", async () => {
     await sendFirstEvent(config);
 
@@ -300,6 +405,7 @@ describe("@periscopiq/web", () => {
       TextEncoder,
       URL,
       URLSearchParams,
+      AbortController,
       crypto: webcrypto,
       navigator: { language: "en-US", globalPrivacyControl: false },
       document: {
@@ -314,6 +420,8 @@ describe("@periscopiq/web", () => {
       fetch: fetchMock,
       setInterval: () => 1,
       clearInterval: () => undefined,
+      setTimeout,
+      clearTimeout,
       console,
     };
 
@@ -363,7 +471,7 @@ describe("@periscopiq/web", () => {
     expect(body).toBeInstanceOf(Blob);
     if (!(body instanceof Blob)) throw new TypeError("expected a beacon Blob");
     const lines = (await body.text()).split("\n");
-    expect(lines[0]).toBe(config.apiKey);
+    expect(lines[0]).toBe(config.ingestKey);
     expect(lines[1]).toMatch(/^[0-9a-f-]{36}$/);
     expect(validateBatch(JSON.parse(lines.slice(2).join("\n"))).ok).toBe(true);
     expect(fetchMock).not.toHaveBeenCalled();
@@ -392,12 +500,47 @@ describe("@periscopiq/web", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("preserves opt-out across reinitialization until explicit opt-in", async () => {
+    init(config);
+    optOut();
+    init(config);
+    view("blocked");
+    await flush();
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    optIn();
+    view("allowed");
+    await flush();
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(JSON.parse(fetchMock.mock.calls[0]?.[1]?.body as string)).toMatchObject({
+      events: [{ name: "allowed" }],
+    });
+  });
+
   it("falls back to keepalive fetch when sendBeacon refuses the payload", async () => {
     beacon.mockReturnValue(false);
     init(config);
     view("checkout");
     await flush(true);
     expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({ keepalive: true });
+  });
+
+  it("falls back to fetch when sendBeacon throws", async () => {
+    beacon.mockImplementationOnce(() => {
+      throw new Error("beacon rejected");
+    });
+    init(config);
+    view("checkout");
+    await expect(flush(true)).resolves.toBeUndefined();
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it("drops a batch diagnostically instead of throwing when secure randomness is unavailable", async () => {
+    vi.stubGlobal("crypto", undefined);
+    init(config);
+    view("checkout");
+    await expect(flush()).resolves.toBeUndefined();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("keeps every transmitted batch within the shared wire byte limit", async () => {
@@ -443,6 +586,53 @@ describe("@periscopiq/web", () => {
     expect(first.body).toBe(second.body);
   });
 
+  it("isolates concurrent flushes when init replaces an in-flight configuration", async () => {
+    const pending: {
+      resolve: (response: Response) => void;
+      signal: AbortSignal | null | undefined;
+      body: string;
+    }[] = [];
+    fetchMock.mockImplementation((_input, request) =>
+      new Promise((resolve) => {
+        pending.push({
+          resolve,
+          signal: request?.signal,
+          body: request?.body as string,
+        });
+      }),
+    );
+    init(config);
+    view("old_config");
+    const oldFlush = flush();
+
+    const nextConfig = {
+      ...config,
+      endpoint: "https://next.example.test/v1/ingest",
+    };
+    init(nextConfig);
+    view("new_config");
+    const newFlush = flush();
+    event("queued_after_new_flush");
+
+    expect(pending).toHaveLength(2);
+    expect(pending[0]?.signal?.aborted).toBe(true);
+    pending[0]!.resolve(new Response(null, { status: 202 }));
+    await oldFlush;
+    await flush();
+    expect(pending).toHaveLength(2);
+
+    pending[1]!.resolve(new Response(null, { status: 202 }));
+    await newFlush;
+    for (let turn = 0; turn < 12; turn += 1) await Promise.resolve();
+    expect(pending).toHaveLength(3);
+    expect(JSON.parse(pending[1]!.body)).toMatchObject({
+      events: [{ name: "new_config" }],
+    });
+    expect(JSON.parse(pending[2]!.body)).toMatchObject({
+      events: [{ name: "queued_after_new_flush" }],
+    });
+  });
+
   it("runs the built IIFE in browser globals without creating storage or cookies", async () => {
     const storage = new Map<string, string>();
     let storageReads = 0;
@@ -480,6 +670,7 @@ describe("@periscopiq/web", () => {
       Blob,
       TextEncoder,
       URL,
+      AbortController,
       crypto: webcrypto,
       navigator: {
         language: "en-US",
@@ -497,6 +688,8 @@ describe("@periscopiq/web", () => {
       fetch: iifeFetch,
       setInterval: () => 1,
       clearInterval: () => undefined,
+      setTimeout,
+      clearTimeout,
       console,
     };
     for (const property of ["localStorage", "sessionStorage", "indexedDB"]) {

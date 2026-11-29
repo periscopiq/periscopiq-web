@@ -17,10 +17,21 @@ The app ID is public. The ingest key must be included in browser code, so restri
 origins in the dashboard when appropriate and rotate it if exposed outside the intended app. It
 is write-only and must never be used as a management API credential.
 
+> **Store-label wording (draft only; pending legal review):** Apple: **Product Interaction** and,
+> only when diagnostics are enabled for the app, **Diagnostics**; **Not Linked to You**; **Not
+> used for tracking**. Google Play: **App interactions** and, only when diagnostics are enabled,
+> **Diagnostics**; **not shared**; **no identifiers collected**. These snippets are not final
+> legal advice or store answers. Do not select **Data Not Collected** solely because the SDK does
+> not use cookies; see the linked platform guidance before completing a listing.
+
 ## 2. Install
 
 Choose either npm or the version-pinned script-tag build. The npm path is recommended for
 bundled applications.
+
+> **Availability:** `@periscopiq/web` and its CDN bundles are not published yet. These install
+> commands and versioned URLs apply after publication. For current source-checkout installation,
+> use the build-and-pack steps in the repository [README](https://github.com/periscopiq/periscopiq-web#install).
 
 ### npm
 
@@ -59,6 +70,12 @@ or other user-provided values in event names or parameters. See [event names, pa
 rules](/concepts/events/) before adding custom instrumentation. `flush()` sends the buffered event
 immediately instead of waiting for the normal batch interval.
 
+The SDK uses `other` for device class and `0` for OS major by default rather than inspecting
+device or high-entropy browser hints. Locale is normalized to its language plus an explicit
+ISO 3166-1 alpha-2 region when one is present (for example, `zh-Hant-TW` becomes `zh-TW`). It
+does not infer a region from language or script when none is present, leaving the edge to use its
+country signal.
+
 For a single-page app, `startAutomaticViews` reports the initial route and later History API
 changes. Its normalizer receives only the pathname; map routes to static names and never return
 route IDs or user-provided content. The SDK sends a normalized path, extracts only the referrer
@@ -77,7 +94,7 @@ when using a different version.
 ```html
 <script
   src="https://cdn.jsdelivr.net/npm/@periscopiq/web@0.1.0/dist/index.iife.js"
-  integrity="sha384-zb9gID2IGzyMvSnk7Hr1ow8sP+DpKSTbwm2gULe6ero4sHez95hh5iIKMrfCrfjg"
+  integrity="sha384-uK/HqcCmKxlz6gsGhY1D4251FcICME/3oSRIOgFbx51xnM5N8lH0x7wLAxSoqavi"
   crossorigin="anonymous"
 ></script>
 <script>
@@ -100,7 +117,7 @@ The script-tag core sends manual events. For automatic SPA views, also load the 
 ```html
 <script
   src="https://cdn.jsdelivr.net/npm/@periscopiq/web@0.1.0/dist/spa.iife.js"
-  integrity="sha384-Ku1oH0sC3a1nCvlUTvT+PcjioHXmbRJkN+0kOyRrrB1aya2forC+egpMazXVknrI"
+  integrity="sha384-FHm/3/+WVy4FEXYiCbPbKkw1A0axoO/vUapXnNnCsF9oIynG4cfxI1Bzvhj5MkrT"
   crossorigin="anonymous"
 ></script>
 <script>

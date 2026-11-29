@@ -4,6 +4,8 @@ export const MAX_BATCH_BYTES = 64 * 1024;
 const EVENT_NAME = /^[a-z][a-z0-9_.]{0,63}$/;
 const PARAM_KEY = /^[A-Za-z][A-Za-z0-9_.-]{0,31}$/;
 const MAX_SEND_ATTEMPTS = 5;
+const REQUEST_TIMEOUT_MS = 10_000;
+const MAX_RETRY_WAIT_MS = 30_000;
 
 export function isValidEventName(name: string): boolean {
   return EVENT_NAME.test(name);
@@ -50,6 +52,8 @@ export type TransportRequest = {
     headers: Record<string, string>;
     body: string;
     keepalive: true;
+    redirect: "error";
+    signal: AbortSignal;
   };
 };
 
@@ -90,9 +94,11 @@ export function retryAfterMs(
   const value = headers.get("retry-after");
   if (value === null) return undefined;
   const seconds = Number(value);
-  if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1000;
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.min(seconds * 1000, MAX_RETRY_WAIT_MS);
   const date = Date.parse(value);
-  return Number.isNaN(date) ? undefined : Math.max(0, date - now);
+  return Number.isNaN(date)
+    ? undefined
+    : Math.min(Math.max(0, date - now), MAX_RETRY_WAIT_MS);
 }
 
 export async function sendBatch(options: {
@@ -104,27 +110,50 @@ export async function sendBatch(options: {
   wait?: (milliseconds: number) => Promise<void>;
   random?: () => number;
   shouldContinue?: () => boolean;
+  signal?: AbortSignal;
 }): Promise<BatchSendResult> {
   const wait =
     options.wait ?? ((milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)));
   const random = options.random ?? Math.random;
 
   for (let attempt = 1; attempt <= MAX_SEND_ATTEMPTS; attempt += 1) {
+    if (options.signal?.aborted) return "cancelled";
     if (options.shouldContinue?.() === false) return "cancelled";
     try {
-      const response = await options.transport({
-        url: options.url,
-        init: {
-          method: "POST",
-          headers: {
-            authorization: `Bearer ${options.apiKey}`,
-            "content-type": "application/json",
-            "idempotency-key": options.idempotencyKey,
-          },
-          body: options.body,
-          keepalive: true,
-        },
-      });
+      const controller = new AbortController();
+      const abort = () => controller.abort();
+      options.signal?.addEventListener("abort", abort, { once: true });
+      let timeout: ReturnType<typeof setTimeout> | undefined;
+      let response: TransportResponse;
+      try {
+        response = await Promise.race([
+          options.transport({
+            url: options.url,
+            init: {
+              method: "POST",
+              headers: {
+                authorization: `Bearer ${options.apiKey}`,
+                "content-type": "application/json",
+                "idempotency-key": options.idempotencyKey,
+              },
+              body: options.body,
+              keepalive: true,
+              redirect: "error",
+              signal: controller.signal,
+            },
+          }),
+          new Promise<never>((_, reject) => {
+            timeout = setTimeout(() => {
+              controller.abort();
+              reject(new Error("request timed out"));
+            }, REQUEST_TIMEOUT_MS);
+          }),
+        ]);
+      } finally {
+        if (timeout !== undefined) clearTimeout(timeout);
+        options.signal?.removeEventListener("abort", abort);
+      }
+      if (options.signal?.aborted) return "cancelled";
       if (response.status === 202) return "accepted";
       if (response.status === 401) return "unauthorized";
       if (attempt === MAX_SEND_ATTEMPTS || (response.status !== 429 && response.status < 500)) {
@@ -136,6 +165,7 @@ export async function sendBatch(options: {
           : retryDelay(attempt, random);
       await wait(delay);
     } catch {
+      if (options.signal?.aborted) return "cancelled";
       if (attempt === MAX_SEND_ATTEMPTS) return "dropped";
       await wait(retryDelay(attempt, random));
     }

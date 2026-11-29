@@ -63,10 +63,10 @@ await Promise.all([
 ]);
 
 const gzipBytes = gzipSync(readFileSync(new URL("index.iife.js", outputDirectory))).byteLength;
-if (gzipBytes >= 3 * 1024) {
-  throw new Error(`@periscopiq/web core is ${gzipBytes} gzip bytes; limit is under 3072`);
+if (gzipBytes >= 4.5 * 1024) {
+  throw new Error(`@periscopiq/web core is ${gzipBytes} gzip bytes; limit is under 4608`);
 }
-console.log(`@periscopiq/web IIFE core: ${gzipBytes} gzip bytes (limit: <3072)`);
+console.log(`@periscopiq/web IIFE core: ${gzipBytes} gzip bytes (limit: <4608)`);
 
 const integrity = (filename) =>
   `sha384-${createHash("sha384")

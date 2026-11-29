@@ -4,6 +4,7 @@ import { startWebVitals } from "./web-vitals";
 
 describe("optional web vitals module", () => {
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 
@@ -86,5 +87,118 @@ describe("optional web vitals module", () => {
     const stop = startWebVitals(report);
     stop();
     expect(report).not.toHaveBeenCalled();
+  });
+
+  it("omits INP when the bounded interaction buffer overflows", () => {
+    const observers: FakeObserver[] = [];
+    class FakeObserver {
+      static supportedEntryTypes = ["event"];
+
+      observe = vi.fn();
+      disconnect = vi.fn();
+
+      constructor(private readonly callback: PerformanceObserverCallback) {
+        observers.push(this);
+      }
+
+      emit(entries: PerformanceEntry[]): void {
+        this.callback(
+          { getEntries: () => entries } as PerformanceObserverEntryList,
+          this as unknown as PerformanceObserver,
+        );
+      }
+    }
+
+    const windowHandlers = new Map<string, EventListener>();
+    vi.stubGlobal("PerformanceObserver", FakeObserver);
+    vi.stubGlobal("document", {
+      visibilityState: "visible",
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    });
+    vi.stubGlobal("addEventListener", (type: string, handler: EventListener) =>
+      windowHandlers.set(type, handler),
+    );
+    vi.stubGlobal("removeEventListener", vi.fn());
+
+    const report = vi.fn();
+    startWebVitals(report);
+    observers[0]!.emit(
+      Array.from(
+        { length: 1_001 },
+        (_, index) =>
+          ({ duration: 100, interactionId: index + 1 }) as PerformanceEntry & {
+            duration: number;
+            interactionId: number;
+          },
+      ),
+    );
+    windowHandlers.get("pagehide")?.(new Event("pagehide"));
+
+    expect(report).not.toHaveBeenCalled();
+  });
+
+  it("isolates reporter failures from the host application", () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    class FakeObserver {
+      static supportedEntryTypes = ["largest-contentful-paint"];
+
+      observe = vi.fn();
+      disconnect = vi.fn();
+
+      constructor(private readonly callback: PerformanceObserverCallback) {
+        this.callback(
+          { getEntries: () => [{ startTime: 3_300 } as PerformanceEntry] } as PerformanceObserverEntryList,
+          this as unknown as PerformanceObserver,
+        );
+      }
+    }
+
+    const documentHandlers = new Map<string, EventListener>();
+    vi.stubGlobal("PerformanceObserver", FakeObserver);
+    vi.stubGlobal("document", {
+      visibilityState: "hidden",
+      addEventListener: (type: string, handler: EventListener) =>
+        documentHandlers.set(type, handler),
+      removeEventListener: vi.fn(),
+    });
+    vi.stubGlobal("addEventListener", vi.fn());
+    vi.stubGlobal("removeEventListener", vi.fn());
+    const report = vi.fn(() => {
+      throw new Error("report failed");
+    });
+
+    expect(() => startWebVitals(report)).not.toThrow();
+    expect(() =>
+      documentHandlers.get("visibilitychange")?.(new Event("visibilitychange")),
+    ).not.toThrow();
+    expect(report).toHaveBeenCalledOnce();
+    expect(console.warn).toHaveBeenCalledWith("[PeriscopIQ] Web Vitals reporter failed");
+  });
+
+  it("continues when a browser observer rejects observation", () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    class FakeObserver {
+      static supportedEntryTypes = ["event"];
+
+      observe = vi.fn(() => {
+        throw new Error("unsupported");
+      });
+      disconnect = vi.fn();
+
+      constructor(_callback: PerformanceObserverCallback) {}
+    }
+
+    vi.stubGlobal("PerformanceObserver", FakeObserver);
+    vi.stubGlobal("document", {
+      visibilityState: "visible",
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    });
+    vi.stubGlobal("addEventListener", vi.fn());
+    vi.stubGlobal("removeEventListener", vi.fn());
+
+    expect(() => startWebVitals(vi.fn())).not.toThrow();
+    expect(console.warn).toHaveBeenCalledWith("[PeriscopIQ] Web Vitals observer unavailable");
   });
 });

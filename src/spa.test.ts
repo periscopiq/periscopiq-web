@@ -4,6 +4,7 @@ import { startAutomaticViews, type RouteReporter } from "./spa";
 
 describe("optional SPA view tracker", () => {
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 
@@ -106,5 +107,35 @@ describe("optional SPA view tracker", () => {
 
     expect(report.mock.calls[0]?.[1]).toEqual({ web: { path: "/pricing" } });
     stop();
+  });
+
+  it("isolates reporter failures from History API navigation", () => {
+    let pathname = "/home";
+    const historyApi = {
+      pushState: vi.fn((_data: unknown, _unused: string, _url?: string | URL | null) => {
+        pathname = "/next";
+      }),
+      replaceState: vi.fn(),
+    };
+    vi.stubGlobal("history", historyApi);
+    vi.stubGlobal("location", {
+      get pathname() {
+        return pathname;
+      },
+    });
+    vi.stubGlobal("addEventListener", vi.fn());
+    vi.stubGlobal("removeEventListener", vi.fn());
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const report = vi.fn(() => {
+      throw new Error("report failed");
+    });
+
+    const stop = startAutomaticViews(report, (path) =>
+      path === "/home" ? "page.home" : "page.next",
+    );
+    expect(() => historyApi.pushState(null, "", "/next")).not.toThrow();
+    stop();
+    expect(report).toHaveBeenCalledTimes(2);
+    expect(console.warn).toHaveBeenCalledTimes(2);
   });
 });

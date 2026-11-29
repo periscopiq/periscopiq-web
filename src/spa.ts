@@ -8,6 +8,10 @@ export type WebSessionReporter = (session: WebSessionEvent) => void;
 
 const EVENT_NAME = /^[a-z][a-z0-9_.]{0,63}$/;
 
+function warnCallbackFailure(name: string): void {
+  console.warn(`[PeriscopIQ] ${name} callback failed`);
+}
+
 function defaultRouteName(pathname: string): string {
   const segments = pathname
     .split("/")
@@ -38,8 +42,14 @@ export function startAutomaticViews(
   let sessionViews = 0;
   let sessionEnded = false;
   const recordRoute = () => {
-    const name = normalizeRoute(location.pathname);
-    if (!EVENT_NAME.test(name) || name === currentRoute) return;
+    let name: string;
+    try {
+      name = normalizeRoute(location.pathname);
+    } catch {
+      warnCallbackFailure("SPA route normalizer");
+      return;
+    }
+    if (typeof name !== "string" || !EVENT_NAME.test(name) || name === currentRoute) return;
     currentRoute = name;
     const web = pageContext(name, location.search, globalThis.document?.referrer, firstPage);
     firstPage = false;
@@ -49,7 +59,11 @@ export function startAutomaticViews(
     }
     exitPage = web.path;
     sessionViews += 1;
-    report(name, { web });
+    try {
+      report(name, { web });
+    } catch {
+      warnCallbackFailure("SPA event reporter");
+    }
   };
   const endSession = () => {
     if (
@@ -61,14 +75,18 @@ export function startAutomaticViews(
       return;
     }
     sessionEnded = true;
-    reportSession?.({
-      type: "session",
-      ts: Math.floor(Date.now() / 60_000) * 60,
-      entryPage,
-      exitPage,
-      durationBucket: durationBucket((Date.now() - sessionStartedAt) / 1000),
-      viewsBucket: viewsBucket(sessionViews),
-    });
+    try {
+      reportSession?.({
+        type: "session",
+        ts: Math.floor(Date.now() / 60_000) * 60,
+        entryPage,
+        exitPage,
+        durationBucket: durationBucket((Date.now() - sessionStartedAt) / 1000),
+        viewsBucket: viewsBucket(sessionViews),
+      });
+    } catch {
+      warnCallbackFailure("SPA session reporter");
+    }
   };
   const onVisibilityChange = () => {
     if (globalThis.document?.visibilityState === "hidden") endSession();

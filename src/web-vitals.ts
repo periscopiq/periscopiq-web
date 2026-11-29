@@ -4,6 +4,7 @@ export type WebVitalUnit = "ms" | "score";
 export type WebVitalReporter = (name: WebVitalName, value: number, unit: WebVitalUnit) => void;
 
 type VitalBucket = { upperBound: number; representative: number };
+const MAX_INTERACTIONS = 1_000;
 
 const VITAL_BUCKETS: Record<
   Exclude<WebVitalName, "web_vitals.cls"> | "web_vitals.cls",
@@ -43,7 +44,8 @@ function bucket(name: WebVitalName, value: number): number | undefined {
 
 /**
  * Observe Core Web Vitals and report fixed bucket representatives on page hide.
- * The callback receives no raw timing or layout-shift measurement.
+ * The callback receives no raw timing or layout-shift measurement. INP is omitted
+ * when the per-page interaction cap is reached rather than reporting an inaccurate percentile.
  */
 export function startWebVitals(report: WebVitalReporter): () => void {
   const observerType = globalThis.PerformanceObserver;
@@ -55,6 +57,7 @@ export function startWebVitals(report: WebVitalReporter): () => void {
   const interactionDurations = new Map<number, number>();
   const observers: PerformanceObserver[] = [];
   let finished = false;
+  let interactionOverflowed = false;
   let clsSessionStart: number | undefined;
   let clsLastShift: number | undefined;
   let clsSessionValue = 0;
@@ -62,15 +65,25 @@ export function startWebVitals(report: WebVitalReporter): () => void {
 
   const observer = (entryType: string, callback: (entry: PerformanceEntry) => void) => {
     if (!supported.has(entryType)) return;
-    const instance = new observerType((list) => {
-      for (const entry of list.getEntries()) callback(entry);
-    });
-    instance.observe({
-      type: entryType,
-      buffered: true,
-      ...(entryType === "event" ? { durationThreshold: 16 } : {}),
-    });
-    observers.push(instance);
+    let instance: PerformanceObserver | undefined;
+    try {
+      instance = new observerType((list) => {
+        for (const entry of list.getEntries()) callback(entry);
+      });
+      instance.observe({
+        type: entryType,
+        buffered: true,
+        ...(entryType === "event" ? { durationThreshold: 16 } : {}),
+      });
+      observers.push(instance);
+    } catch {
+      try {
+        instance?.disconnect();
+      } catch {
+        // Observer cleanup must not escape into the host application.
+      }
+      console.warn("[PeriscopIQ] Web Vitals observer unavailable");
+    }
   };
 
   observer("largest-contentful-paint", (entry) => {
@@ -79,10 +92,16 @@ export function startWebVitals(report: WebVitalReporter): () => void {
   observer("event", (entry) => {
     const interaction = entry as PerformanceEntry & { interactionId?: number };
     if (typeof interaction.interactionId === "number" && interaction.interactionId > 0) {
-      interactionDurations.set(
-        interaction.interactionId,
-        Math.max(interactionDurations.get(interaction.interactionId) ?? 0, entry.duration),
-      );
+      if (interactionDurations.has(interaction.interactionId)) {
+        interactionDurations.set(
+          interaction.interactionId,
+          Math.max(interactionDurations.get(interaction.interactionId) ?? 0, entry.duration),
+        );
+      } else if (interactionDurations.size < MAX_INTERACTIONS) {
+        interactionDurations.set(interaction.interactionId, entry.duration);
+      } else {
+        interactionOverflowed = true;
+      }
     }
   });
   observer("layout-shift", (entry) => {
@@ -107,17 +126,30 @@ export function startWebVitals(report: WebVitalReporter): () => void {
   const finish = () => {
     if (finished) return;
     finished = true;
-    for (const instance of observers) instance.disconnect();
-    if (interactionDurations.size > 0) {
+    for (const instance of observers) {
+      try {
+        instance.disconnect();
+      } catch {
+        console.warn("[PeriscopIQ] Web Vitals observer cleanup failed");
+      }
+    }
+    if (interactionDurations.size > 0 && !interactionOverflowed) {
       const sorted = [...interactionDurations.values()].sort((left, right) => left - right);
       observed["web_vitals.inp"] =
         sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.98))]!;
     }
+    interactionDurations.clear();
     for (const name of ["web_vitals.lcp", "web_vitals.inp", "web_vitals.cls"] as const) {
       const sample = observed[name];
       if (sample === undefined) continue;
       const value = bucket(name, sample);
-      if (value !== undefined) report(name, value, name === "web_vitals.cls" ? "score" : "ms");
+      if (value !== undefined) {
+        try {
+          report(name, value, name === "web_vitals.cls" ? "score" : "ms");
+        } catch {
+          console.warn("[PeriscopIQ] Web Vitals reporter failed");
+        }
+      }
     }
   };
   const onVisibilityChange = () => {

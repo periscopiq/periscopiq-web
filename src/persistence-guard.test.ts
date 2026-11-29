@@ -10,6 +10,22 @@ const forbiddenIdentifiers = new Set([
   "sessionStorage",
   "indexedDB",
   "AsyncStorage",
+  "cookie",
+  "cookieStore",
+  "storage",
+  "Storage",
+  "Cache",
+  "caches",
+  "CacheStorage",
+  "StorageManager",
+  "openDatabase",
+  "showOpenFilePicker",
+  "showSaveFilePicker",
+  "showDirectoryPicker",
+  "FileSystemHandle",
+  "FileSystemFileHandle",
+  "FileSystemDirectoryHandle",
+  "FileSystemWritableFileStream",
 ]);
 
 function findProductionFiles(directory: string): string[] {
@@ -43,6 +59,13 @@ function findForbiddenPersistenceApis(source: string): string[] {
       return true;
     }
     return false;
+  }
+
+  function isWindowReference(expression: ts.Expression): boolean {
+    return (
+      ts.isIdentifier(expression) &&
+      ["window", "self", "globalThis"].includes(expression.text)
+    );
   }
 
   function visit(node: ts.Node): void {
@@ -84,6 +107,18 @@ function findForbiddenPersistenceApis(source: string): string[] {
       findings.add("document.cookie");
     }
 
+    if (
+      (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) &&
+      isWindowReference(node.expression) &&
+      ((ts.isPropertyAccessExpression(node) && node.name.text === "name") ||
+        (ts.isElementAccessExpression(node) &&
+          node.argumentExpression &&
+          ts.isStringLiteralLike(node.argumentExpression) &&
+          node.argumentExpression.text === "name"))
+    ) {
+      findings.add("window.name");
+    }
+
     ts.forEachChild(node, visit);
   }
 
@@ -94,7 +129,7 @@ function findForbiddenPersistenceApis(source: string): string[] {
 describe("production persistence API guard", () => {
   it("finds persistence APIs in planted code", () => {
     const plantedSnippet =
-      'window.localStorage.setItem("key", "value"); sessionStorage.clear(); indexedDB.open("db"); AsyncStorage.setItem("key", "value"); document["cookie"] = "name=value";';
+      'window.localStorage.setItem("key", "value"); sessionStorage.clear(); indexedDB.open("db"); AsyncStorage.setItem("key", "value"); document["cookie"] = "name=value"; cookieStore.set("key", "value"); navigator.storage.persist(); caches.open("cache"); showSaveFilePicker(); window.name = "state"; const { cookie: cookieValue } = document; openDatabase("db");';
 
     expect(findForbiddenPersistenceApis(plantedSnippet)).toEqual(
       expect.arrayContaining([
@@ -103,6 +138,13 @@ describe("production persistence API guard", () => {
         "indexedDB",
         "AsyncStorage",
         "document.cookie",
+        "cookie",
+        "cookieStore",
+        "storage",
+        "caches",
+        "showSaveFilePicker",
+        "window.name",
+        "openDatabase",
       ]),
     );
   });
