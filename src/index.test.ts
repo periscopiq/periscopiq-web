@@ -535,12 +535,34 @@ describe("@periscopiq/web", () => {
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 
-  it("drops a batch diagnostically instead of throwing when secure randomness is unavailable", async () => {
+  it("mints a v4 idempotency key when crypto is unavailable", async () => {
+    const v4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
     vi.stubGlobal("crypto", undefined);
     init(config);
     view("checkout");
     await expect(flush()).resolves.toBeUndefined();
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(new Headers(fetchMock.mock.calls[0]![1]!.headers).get("idempotency-key")).toMatch(v4);
+    expect(JSON.parse(fetchMock.mock.calls[0]?.[1]?.body as string)).toMatchObject({
+      events: [{ name: "checkout" }],
+    });
+  });
+
+  it("mints a v4 idempotency key from getRandomValues when randomUUID is missing", async () => {
+    const v4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+    vi.stubGlobal("crypto", { getRandomValues: webcrypto.getRandomValues.bind(webcrypto) });
+    init(config);
+    view("checkout");
+    await flush();
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(new Headers(fetchMock.mock.calls[0]![1]!.headers).get("idempotency-key")).toMatch(v4);
+
+    view("thank_you");
+    Object.defineProperty(document, "visibilityState", { value: "hidden" });
+    handlers.get("visibilitychange")?.();
+    for (let turn = 0; turn < 4; turn += 1) await Promise.resolve();
+    const body = beacon.mock.calls[0]![1] as Blob;
+    expect((await body.text()).split("\n")[1]).toMatch(v4);
   });
 
   it("keeps every transmitted batch within the shared wire byte limit", async () => {
