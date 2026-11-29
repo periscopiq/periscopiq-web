@@ -1,0 +1,8 @@
+{
+  "version": "0.1.0",
+  "scripts": {
+    "index.iife.js": "sha384-uK/HqcCmKxlz6gsGhY1D4251FcICME/3oSRIOgFbx51xnM5N8lH0x7wLAxSoqavi",
+    "spa.iife.js": "sha384-FHm/3/+WVy4FEXYiCbPbKkw1A0axoO/vUapXnNnCsF9oIynG4cfxI1Bzvhj5MkrT",
+    "web-vitals.iife.js": "sha384-vEHJclkj7r+hBkDidROfYDP76TXqVRAIYM9ctLolFVvK7UGYJjoOHMLLxRDjZVVl"
+  }
+}

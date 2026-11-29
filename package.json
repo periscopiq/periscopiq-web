@@ -1,0 +1,67 @@
+{
+  "name": "@periscopiq/web",
+  "version": "0.1.0",
+  "private": false,
+  "license": "MIT",
+  "type": "module",
+  "description": "Privacy-first browser SDK for PeriscopIQ.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/periscopiq/periscopiq-web.git"
+  },
+  "files": [
+    "dist",
+    "LICENSE",
+    "README.md",
+    "AGENTS.md",
+    "llms.txt",
+    "cdn-integrity.json"
+  ],
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "require": "./dist/index.cjs"
+    },
+    "./web-vitals": {
+      "types": "./dist/web-vitals.d.ts",
+      "import": "./dist/web-vitals.js"
+    },
+    "./spa": {
+      "types": "./dist/spa.d.ts",
+      "import": "./dist/spa.js"
+    },
+    "./experiments": {
+      "types": "./dist/experiments.d.ts",
+      "import": "./dist/experiments.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "unpkg": "./dist/index.iife.js",
+  "jsdelivr": "./dist/index.iife.js",
+  "scripts": {
+    "build": "node scripts/build.mjs && tsc -p tsconfig.build.json && tsc -p tsconfig.example.json",
+    "prepublishOnly": "npm run build",
+    "typecheck": "npm run build && tsc --noEmit",
+    "test": "npm run build && vitest run",
+    "test:ci": "npm run build && vitest run --reporter=default --reporter=json --outputFile=test-results/results.json"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "esbuild": "0.28.2",
+    "typescript": "^5.9.0",
+    "vitest": "4.1.12",
+    "zod": "4.6.7"
+  },
+  "homepage": "https://github.com/periscopiq/periscopiq-web#readme",
+  "bugs": {
+    "url": "https://github.com/periscopiq/periscopiq-web/issues"
+  }
+}

@@ -1,0 +1,12 @@
+# PeriscopIQ Web SDK (@periscopiq/web)
+
+> Zero-ID browser SDK with no runtime dependencies. Events are held in memory and sent as schema-validated batch.v1 envelopes. Coding agents: read AGENTS.md before instrumenting an app.
+
+## Agent guide
+
+- [AGENTS.md](AGENTS.md): install, configure, naming rules, forbidden data, Zero-ID versus Cohort, and Live Tail verification
+
+## Specification
+
+- [SDK spec](https://docs.periscopiq.com): binding cross-SDK behavior
+- [Privacy spec](https://docs.periscopiq.com): binding privacy guarantees

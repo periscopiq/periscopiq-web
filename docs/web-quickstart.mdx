@@ -1,0 +1,157 @@
+---
+title: Web SDK quickstart
+description: Install the Web SDK, send an event, and verify it in the Live event inspector.
+lastUpdated: 2026-11-28
+---
+
+## 1. Create an app and ingest key
+
+In the PeriscopIQ dashboard, create an app and keep **Zero-ID** selected. The Web SDK currently
+supports Zero-ID only. Create an ingest key for the environment you are testing and copy it when
+it is shown; the key is write-only and is revealed only once. Use a separate key for each
+environment. See [environments](/concepts/environments/) for how production, testflight, and
+debug data stay separate, and [quotas](/concepts/quotas/) for their event limits. Never put a
+management API credential in browser code.
+
+The app ID is public. The ingest key must be included in browser code, so restrict its allowed
+origins in the dashboard when appropriate and rotate it if exposed outside the intended app. It
+is write-only and must never be used as a management API credential.
+
+> **Store-label wording (draft only; pending legal review):** Apple: **Product Interaction** and,
+> only when diagnostics are enabled for the app, **Diagnostics**; **Not Linked to You**; **Not
+> used for tracking**. Google Play: **App interactions** and, only when diagnostics are enabled,
+> **Diagnostics**; **not shared**; **no identifiers collected**. These snippets are not final
+> legal advice or store answers. Do not select **Data Not Collected** solely because the SDK does
+> not use cookies; see the linked platform guidance before completing a listing.
+
+## 2. Install
+
+Choose either npm or the version-pinned script-tag build. The npm path is recommended for
+bundled applications.
+
+> **Availability:** `@periscopiq/web` and its CDN bundles are not published yet. These install
+> commands and versioned URLs apply after publication. For current source-checkout installation,
+> use the build-and-pack steps in the repository [README](https://github.com/periscopiq/periscopiq-web#install).
+
+### npm
+
+```sh
+npm install @periscopiq/web
+```
+
+```ts
+import { init, view, flush, recordWebSession } from "@periscopiq/web";
+import { startAutomaticViews } from "@periscopiq/web/spa";
+
+init({
+  appId: "app_example01",
+  ingestKey: "YOUR_PUBLIC_INGEST_KEY",
+  appVersion: "1.0.0",
+  environment: "debug",
+});
+
+view("quickstart_home");
+startAutomaticViews(
+  (name, options) => view(name, options),
+  (pathname) => {
+    if (pathname === "/") return "page.home";
+    if (pathname === "/checkout") return "page.checkout";
+    return "page.other";
+  },
+  recordWebSession,
+);
+
+void flush();
+```
+
+Call `init` once when your app starts. `appVersion` is required and must be a semantic version.
+The first `view` sends a static event name; do not put account names, email addresses, record IDs,
+or other user-provided values in event names or parameters. See [event names, parameters, and PII
+rules](/concepts/events/) before adding custom instrumentation. `flush()` sends the buffered event
+immediately instead of waiting for the normal batch interval.
+
+The SDK uses `other` for device class and `0` for OS major by default rather than inspecting
+device or high-entropy browser hints. Locale is normalized to its language plus an explicit
+ISO 3166-1 alpha-2 region when one is present (for example, `zh-Hant-TW` becomes `zh-TW`). It
+does not infer a region from language or script when none is present, leaving the edge to use its
+country signal.
+
+For a single-page app, `startAutomaticViews` reports the initial route and later History API
+changes. Its normalizer receives only the pathname; map routes to static names and never return
+route IDs or user-provided content. The SDK sends a normalized path, extracts only the referrer
+hostname, and reads only `utm_source`, `utm_medium`, and `utm_campaign` on the initial route.
+Other query parameters, query strings, and fragments are never transmitted. Pass
+`recordWebSession` as the third callback so the SDK can report aggregate entry/exit pages when the
+page hides or unloads.
+
+### Script tag
+
+Use the immutable versioned URL and its matching SHA-384 Subresource Integrity value. The values
+below are for Web SDK 0.1.0; use the corresponding entries in the
+[integrity manifest](https://github.com/periscopiq/periscopiq-web/blob/main/cdn-integrity.json)
+when using a different version.
+
+```html
+<script
+  src="https://cdn.jsdelivr.net/npm/@periscopiq/web@0.1.0/dist/index.iife.js"
+  integrity="sha384-uK/HqcCmKxlz6gsGhY1D4251FcICME/3oSRIOgFbx51xnM5N8lH0x7wLAxSoqavi"
+  crossorigin="anonymous"
+></script>
+<script>
+  (async () => {
+    PeriscopIQ.init({
+      appId: "app_example01",
+      ingestKey: "YOUR_PUBLIC_INGEST_KEY",
+      appVersion: "1.0.0",
+      environment: "debug",
+    });
+    PeriscopIQ.view("quickstart_home");
+    await PeriscopIQ.flush();
+  })();
+</script>
+```
+
+The script-tag core sends manual events. For automatic SPA views, also load the pinned
+`spa.iife.js` bundle and use a static route normalizer:
+
+```html
+<script
+  src="https://cdn.jsdelivr.net/npm/@periscopiq/web@0.1.0/dist/spa.iife.js"
+  integrity="sha384-FHm/3/+WVy4FEXYiCbPbKkw1A0axoO/vUapXnNnCsF9oIynG4cfxI1Bzvhj5MkrT"
+  crossorigin="anonymous"
+></script>
+<script>
+  PeriscopIQSPA.startAutomaticViews(
+    (name, options) => PeriscopIQ.view(name, options),
+    (pathname) => (pathname === "/" ? "page.home" : "page.other"),
+    PeriscopIQ.recordWebSession,
+  );
+</script>
+```
+
+## 3. Verify the event
+
+Open **Live event inspector** in the dashboard, select the same app and `debug` environment, and
+leave the inspector connected. Load the app or run the snippet. You should see a `view` named
+`quickstart_home`. If it does not appear, confirm the app ID, environment-specific ingest key,
+allowed-origin restriction, and browser network response. A successful ingest responds with
+`202 Accepted`.
+
+The inspector shows accepted, post-scrub events transiently. It is not a raw event export or a
+record of rejected payloads; rejected entries expose only stable reason codes and event types.
+See the [ingest request contract](/api/overview/) for transport details and the [data flow and
+rollups overview](/concepts/data-flow/) for what happens after acceptance.
+
+## 4. Choose a privacy mode
+
+Zero-ID is the default and is the only mode supported by `@periscopiq/web`. It does not collect
+user-level identifiers and cannot answer distinct-user questions. Anonymous Cohort is a separate,
+explicitly approved per-app mode; the Web SDK does not enable or switch to it. Review
+[privacy modes](/concepts/privacy-modes/) and the [privacy label guidance](/privacy/privacy-labels/)
+before choosing how analytics is described to users. See also the [Apple App Privacy guide](/privacy/apple-app-privacy/),
+[Google Play Data safety guide](/privacy/google-play-data-safety/), and
+[GDPR and ePrivacy guidance](/privacy/gdpr-eprivacy-guidance/) for mode-specific disclosures,
+consent considerations, and policy wording.
+
+For the Web SDK API, SPA route behavior, and browser privacy constraints, see the
+[versioned SDK reference](/sdks/web/latest/overview/).

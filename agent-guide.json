@@ -1,0 +1,67 @@
+{
+  "$comment": "Input for scripts/generate-sdk-agent-guide.mjs. AGENTS.md and llms.txt are generated from this file plus docs/sdk/spec.md; edit this file, never the outputs.",
+  "sdk": "web",
+  "title": "PeriscopIQ Web SDK (@periscopiq/web)",
+  "platform": "Browser / JavaScript / TypeScript",
+  "package": "@periscopiq/web",
+  "summary": "Zero-ID browser SDK with no runtime dependencies. Events are held in memory and sent as schema-validated batch.v1 envelopes.",
+  "privacyModes": ["zero_id"],
+  "install": {
+    "commands": ["npm install @periscopiq/web"],
+    "notes": [
+      "Zero runtime dependencies; do not add helper analytics libraries alongside it.",
+      "For script-tag use, copy the versioned CDN URL and its SRI hash from `cdn-integrity.json`; never use an unversioned URL."
+    ]
+  },
+  "configure": {
+    "function": "init",
+    "alias": "configure",
+    "snippet": "import { init } from \"@periscopiq/web\";\n\ninit({\n  appId: \"app_YOUR_APP_ID\",\n  ingestKey: \"YOUR_PUBLIC_INGEST_KEY\",\n  appVersion: \"1.0.0\",\n  environment: \"debug\",\n});",
+    "options": [
+      ["appId", "Required. `app_` + 8–64 characters from the dashboard."],
+      [
+        "ingestKey",
+        "Required. A write-only ingest key for the target environment, supplied by the developer. Never a management credential."
+      ],
+      ["appVersion", "Required. Semantic version of the app, supplied by the integrator."],
+      ["environment", "`production` (default), `testflight` or `debug`."],
+      ["endpoint", "Override for the ingest origin; normally omitted."],
+      ["batchSize", "Integer 1–100."],
+      ["flushIntervalSeconds", "Integer 1–600."],
+      ["locale", "Defaults to `navigator.language`."],
+      ["deviceClass", "Coarse class override; normally omitted."],
+      [
+        "platform",
+        "Optional coarse desktop platform for Electron/Tauri adapters; defaults to `web`."
+      ],
+      ["osMajor", "Major OS version override; normally omitted."],
+      ["debug", "`true` captures events locally and sends nothing (capture-only)."]
+    ],
+    "notes": [
+      "Ask the developer for the app ID, ingest key and app version. Never invent them and never commit a real ingest key; read it from the app's own build-time configuration.",
+      "Call `init` once at application start, before the first event.",
+      "The web core supports Zero-ID only; do not pass `privacyMode: \"cohort\"`."
+    ]
+  },
+  "methods": ["configure", "view", "feature", "event", "value", "flush", "optOut", "optIn"],
+  "extras": [
+    "Automatic SPA views are opt-in: `import { startAutomaticViews } from \"@periscopiq/web/spa\"` and pass a normalizer that maps routes to static names such as `page.orders.id`. It must never return identifiers or user-provided values.",
+    "Web Vitals are opt-in: `import { startWebVitals } from \"@periscopiq/web/web-vitals\"`; they are accepted only when the app has diagnostics enabled.",
+    "`navigator.globalPrivacyControl === true` suppresses collection; `optIn()` cannot override it. The app, not the SDK, persists the visitor's opt-out choice."
+  ],
+  "examplePlan": {
+    "description": "Sample checkout app: every name is static and every parameter is a small bounded enum.",
+    "events": [
+      { "method": "view", "name": "page.checkout" },
+      { "method": "feature", "name": "new_checkout", "params": { "variant": "b" } },
+      { "method": "event", "name": "purchase_completed", "params": { "plan": "pro" } },
+      {
+        "method": "value",
+        "name": "checkout_total",
+        "value": 42,
+        "unit": "usd",
+        "params": { "currency": "eur" }
+      }
+    ]
+  }
+}
