@@ -1,5 +1,8 @@
 # `@periscopiq/web`
 
+[![CI](https://github.com/periscopiq/periscopiq-web/actions/workflows/ci.yml/badge.svg)](https://github.com/periscopiq/periscopiq-web/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+
 Browser SDK for [PeriscopIQ](https://periscopiq.com), privacy-first app analytics. It has no
 runtime dependencies and defaults to **Zero-ID** mode: no identifier is read, stored or derived,
 and timestamps are quantized to the minute. PeriscopIQ also offers an optional Anonymous Cohort
@@ -91,6 +94,14 @@ npm test        # builds, then runs vitest
 The build enforces a gzipped IIFE core size below 4.75 KiB (4,864 B) and refreshes `cdn-integrity.json`.
 `src/vendor/` and `test/vendor/` hold files vendored from the PeriscopIQ monorepo (protocol core
 and, for tests only, wire schemas); `fixtures/` holds golden test fixtures.
+
+## Privacy and audit
+
+See the [privacy guarantees](https://docs.periscopiq.com/privacy/guarantees/) and
+[privacy-label guidance](https://docs.periscopiq.com/privacy/privacy-labels/). The
+[persistence guard](./src/persistence-guard.test.ts) checks production code for storage APIs;
+[SDK tests](./src/index.test.ts) cover Zero-ID behavior, identifier-like data rejection, and
+wire-schema conformance.
 
 ## Licence
 
