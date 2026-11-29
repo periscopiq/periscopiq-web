@@ -7,6 +7,12 @@ mode, but the web core supports Zero-ID only.
 
 Documentation: https://docs.periscopiq.com
 
+> **Privacy-label wording (draft; pending legal review):** This SDK contributes Product
+> Interaction-style usage events and is not used for tracking. It does
+> not use cookies or web storage. Site owners should not describe the SDK as “Data Not Collected”
+> solely because it does not use a cookie; review the
+> [privacy-label guidance](https://docs.periscopiq.com/privacy/privacy-labels/).
+
 ## Install
 
 Not yet published to npm. Until it is, install from source:
