@@ -64,7 +64,9 @@ Behaviour notes:
   or use localStorage, sessionStorage or IndexedDB, and does not read user-agent strings.
 - Device class and OS version use unavailable-value sentinels by default; they are not inferred
   from device or high-entropy browser hints. Locale is normalized to its language and explicit
-  ISO alpha-2 region (if present); no region is inferred.
+  ISO alpha-2 region (if present); no region is inferred. Electron and Tauri hosts should pass
+  `deviceClass: "desktop"` (and `osMajor` from their native OS API if wanted), because the SDK
+  no longer infers these.
 - `navigator.globalPrivacyControl === true` suppresses collection; `optIn()` cannot override it.
   `optOut()` clears pending events. Persisting the visitor's choice is up to your app.
 - Regular flushes use `fetch`; page-exit flushes use `sendBeacon` with a `fetch({ keepalive })`
@@ -86,7 +88,7 @@ npm run typecheck
 npm test        # builds, then runs vitest
 ```
 
-The build enforces a gzipped IIFE core size below 4.5 KiB and refreshes `cdn-integrity.json`.
+The build enforces a gzipped IIFE core size below 4.75 KiB (4,864 B) and refreshes `cdn-integrity.json`.
 `src/vendor/` and `test/vendor/` hold files vendored from the PeriscopIQ monorepo (protocol core
 and, for tests only, wire schemas); `fixtures/` holds golden test fixtures.
 

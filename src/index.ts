@@ -258,12 +258,28 @@ function cleanup(): void {
   removeListeners = undefined;
 }
 
-function createIdempotencyKey(): string | undefined {
+function formatUuidV4(bytes: Uint8Array): string {
+  bytes[6] = (bytes[6]! & 0x0f) | 0x40;
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+function createIdempotencyKey(): string {
   try {
-    return globalThis.crypto.randomUUID();
+    const cryptoApi = globalThis.crypto;
+    if (typeof cryptoApi?.randomUUID === "function") return cryptoApi.randomUUID();
+    if (typeof cryptoApi?.getRandomValues === "function") {
+      return formatUuidV4(cryptoApi.getRandomValues(new Uint8Array(16)));
+    }
   } catch {
-    return undefined;
+    // fall through to the non-crypto generator
   }
+  const bytes = new Uint8Array(16);
+  for (let index = 0; index < bytes.length; index += 1) {
+    bytes[index] = Math.floor(Math.random() * 256);
+  }
+  return formatUuidV4(bytes);
 }
 
 function isIsoRegion(region: string | undefined): region is string {
@@ -557,12 +573,8 @@ export async function flush(pageExit = false): Promise<void> {
         diagnostic("too large");
         return;
       }
-      events.splice(0, batchEvents.length);
       const idempotencyKey = createIdempotencyKey();
-      if (idempotencyKey === undefined) {
-        diagnostic("idempotency unavailable");
-        return;
-      }
+      events.splice(0, batchEvents.length);
       pendingBatch = { payload, idempotencyKey };
     }
     const batch = pendingBatch;
