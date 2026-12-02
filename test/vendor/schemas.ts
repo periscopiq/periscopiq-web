@@ -38,6 +38,7 @@ export const EVENT_TYPES = [
   "session",
   "info",
   "error",
+  "transition",
 ] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
 
@@ -160,6 +161,7 @@ export const PLATFORM_VALUES = [
   "windows",
   "linux",
   "server",
+  "tvos",
   "other",
 ] as const;
 export type PlatformValue = (typeof PLATFORM_VALUES)[number];
@@ -212,6 +214,18 @@ export const MAX_EVENT_TIMESTAMP_SECONDS = 253_402_300_799;
 
 /** Event name grammar: lowercase letter then up to 63 chars of `[a-z0-9_.]`. */
 export const NAME_REGEX = /^[a-z][a-z0-9_.]{0,63}$/;
+
+/** Flow namespace grammar: lowercase letter then up to 47 chars of `[a-z0-9_-]` (1-48 chars). */
+export const FLOW_NAME_REGEX = /^[a-z][a-z0-9_-]{0,47}$/;
+
+/** Transition stage-name grammar: same bounded vocabulary as an event name. */
+export const STAGE_NAME_REGEX = NAME_REGEX;
+
+/** Maximum step index on a transition event (1..20). */
+export const MAX_STEP_INDEX = 20;
+
+/** Maximum params on a transition event — only low-cardinality segmentation keys. */
+export const MAX_TRANSITION_PARAMS = 2;
 
 // --- The reserved `app.*` namespace for automatic SDK lifecycle events (#177) ---------------
 //
@@ -355,6 +369,8 @@ export const VALIDATION_ERROR_CODES = [
   "E_PII_REJECTED",
   "E_DURATION_VALUE",
   "E_WEB_DIM",
+  "E_FLOW_GRAMMAR",
+  "E_STEP_INDEX",
 ] as const;
 
 export type ValidationErrorCode = (typeof VALIDATION_ERROR_CODES)[number];
@@ -491,6 +507,58 @@ const infoEventSchema = z.strictObject({
     .optional(),
 });
 
+/**
+ * Transition event — an aggregate-only stage→stage edge inside one named flow
+ * (e.g. `home` → `lobby`). Valid in BOTH Zero-ID and cohort modes; in Zero-ID
+ * it carries no `cohortHash` or `sessionSeq` (it is aggregate-only by design).
+ * Carries a bounded, scrubbed `flow`, `from`/`to` stage names, an optional
+ * `stepIndex`, at most `MAX_TRANSITION_PARAMS` low-cardinality params, and the
+ * minute-coarse `ts`. Never per-event — the rollup aggregates edges into daily
+ * counts (see docs/privacy/spec.md §3.5).
+ */
+const transitionEventSchema = z.strictObject({
+  type: z.literal("transition"),
+  ts: EVENT_TIMESTAMP(),
+  flow: z.string().min(1).max(48).regex(FLOW_NAME_REGEX, {
+    message: "flow must match the flow namespace grammar (^[a-z][a-z0-9_-]{0,47}$)",
+  }),
+  from: z.string().regex(STAGE_NAME_REGEX, {
+    message: "from must match the stage-name grammar (^[a-z][a-z0-9_.]{0,63}$)",
+  }),
+  to: z.string().regex(STAGE_NAME_REGEX, {
+    message: "to must match the stage-name grammar (^[a-z][a-z0-9_.]{0,63}$)",
+  }),
+  stepIndex: z.int().min(1).max(MAX_STEP_INDEX).optional(),
+  params: z
+    .record(z.string().min(1).max(MAX_PARAM_KEY_LENGTH), paramValueSchema)
+    .check((ctx) => {
+      const entries = Object.entries(ctx.value);
+      if (entries.length > MAX_TRANSITION_PARAMS) {
+        ctx.issues.push({
+          code: "custom",
+          message: "TRANSITION_PARAMS_TOO_MANY",
+          path: [],
+          input: undefined,
+        });
+      }
+      for (const [key] of entries) {
+        if (key !== key.trim()) {
+          ctx.issues.push({
+            code: "custom",
+            message: "TRANSITION_PARAM_KEY_UNTRIMMED",
+            path: [],
+            input: undefined,
+          });
+        }
+      }
+    })
+    .optional(),
+  cohortHash: z
+    .string()
+    .regex(COHORT_HASH_REGEX, { message: "cohortHash must be 64 lowercase hex characters" })
+    .optional(),
+});
+
 /** Event schema resolvable via JSON Schema; the `.refine()` guards are enforced by `validateBatch`. */
 export const eventSchema = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("view"), ...eventCoreShape, web: webPageSchema.optional() }),
@@ -512,6 +580,7 @@ export const eventSchema = z.discriminatedUnion("type", [
   }),
   sessionEventSchema,
   infoEventSchema,
+  transitionEventSchema,
 ]);
 
 export type EventV1 = z.infer<typeof eventSchema>;
@@ -519,6 +588,7 @@ export type WebPageV1 = z.infer<typeof webPageSchema>;
 export type SessionEventV1 = Extract<EventV1, { type: "session" }>;
 export type InfoEventV1 = Extract<EventV1, { type: "info" }>;
 export type ErrorEventV1 = Extract<EventV1, { type: "error" }>;
+export type TransitionEventV1 = Extract<EventV1, { type: "transition" }>;
 
 /** Narrowing guard for the session event variant (session events are aggregate-only). */
 export function isSessionEvent(event: EventV1): event is SessionEventV1 {
@@ -533,6 +603,11 @@ export function isInfoEvent(event: EventV1): event is InfoEventV1 {
 /** Narrowing guard for aggregate diagnostic error events. */
 export function isErrorEvent(event: EventV1): event is ErrorEventV1 {
   return event.type === "error";
+}
+
+/** Narrowing guard for aggregate transition events (Sankey flow edges). */
+export function isTransitionEvent(event: EventV1): event is TransitionEventV1 {
+  return event.type === "transition";
 }
 
 /** A value event is diagnostic when it carries a pre-bucket or duration unit. */
@@ -798,7 +873,10 @@ function codeFor(
         // Session id-like fields are rejected with their own stable code, in any mode.
         if (keys.some((k) => SESSION_ID_FIELD_REGEX.test(k))) return "E_SESSION_ID_FIELD";
         // sessionSeq on an aggregate event (session/info) is rejected — those events carry no sequence numbers.
-        const aggregate = rawEvent?.["type"] === "session" || rawEvent?.["type"] === "info";
+        const aggregate =
+          rawEvent?.["type"] === "session" ||
+          rawEvent?.["type"] === "info" ||
+          rawEvent?.["type"] === "transition";
         if (aggregate && keys.some((k) => k === "sessionSeq" || k === "session_seq")) {
           return "E_SESSION_SEQ";
         }
@@ -808,6 +886,10 @@ function codeFor(
     }
     const field = path[2];
     if (field === "type") return "E_EVENT_TYPE";
+    if (rawEvent?.["type"] === "transition") {
+      if (field === "flow" || field === "from" || field === "to") return "E_FLOW_GRAMMAR";
+      if (field === "stepIndex") return "E_STEP_INDEX";
+    }
     if (field === "name") return "E_NAME_GRAMMAR";
     if (field === "ts") return "E_TS_PRECISION";
     if (field === "value") {
@@ -842,7 +924,9 @@ function codeFor(
       }
       // path[3] undefined → the record-level .check() issues.
       if (issue.code === "invalid_key") return "E_PARAM_KEY";
-      if (issue.message === "PARAMS_TOO_MANY") return "E_TOO_MANY_PARAMS";
+      if (issue.message === "PARAMS_TOO_MANY" || issue.message === "TRANSITION_PARAMS_TOO_MANY") {
+        return "E_TOO_MANY_PARAMS";
+      }
       return "E_PARAM_KEY";
     }
     // Unknown event-level member → treated as an unknown field.
@@ -907,7 +991,7 @@ function messageFor(code: ValidationErrorCode): string {
     E_SESSION_ID_FIELD:
       "session identifiers are not allowed (sessionId, session_id, sid, session_identifier)",
     E_SESSION_SEQ:
-      "session events carry no sequence numbers (sessionSeq is not allowed on a session event)",
+      "aggregate events carry no sequence numbers (sessionSeq is not allowed on a session/info/transition event)",
     E_SESSION_BUCKET: `durationBucket must be one of: ${DURATION_BUCKET_VALUES.join(", ")} — viewsBucket must be one of: ${VIEWS_BUCKET_VALUES.join(", ")}`,
     E_FEATURE_GRAMMAR: "each feature name must match ^[a-z][a-z0-9_.]{0,63}$ (max 64 characters)",
     E_TOO_MANY_FEATURES: `features exceeds the limit of ${MAX_FEATURES_PER_SESSION} per session`,
@@ -917,6 +1001,9 @@ function messageFor(code: ValidationErrorCode): string {
     E_PII_REJECTED: "diagnostic error fields are limited to domain, name and code",
     E_DURATION_VALUE: "duration values must be non-negative and use a supported duration unit",
     E_WEB_DIM: "web dimensions must contain only normalized, privacy-safe values",
+    E_FLOW_GRAMMAR:
+      "flow/from/to must match the bounded grammar (flow: ^[a-z][a-z0-9_-]{0,47}$, stage: ^[a-z][a-z0-9_.]{0,63}$)",
+    E_STEP_INDEX: "stepIndex must be an integer from 1 to 20",
   };
   return messageByCode[code];
 }
@@ -990,6 +1077,7 @@ function validateModeSemantics(
     const prefix = `events.${index}`;
     const session = isSessionEvent(event);
     const info = isInfoEvent(event);
+    const transition = isTransitionEvent(event);
     if (session && (event.entryPage === undefined) !== (event.exitPage === undefined)) {
       errors.push({
         code: "E_WEB_DIM",
@@ -1028,7 +1116,13 @@ function validateModeSemantics(
           message: "cohortHash is only valid in cohort mode",
         });
       }
-      if (!session && !info && "sessionSeq" in event && event.sessionSeq !== undefined) {
+      if (
+        !session &&
+        !info &&
+        !transition &&
+        "sessionSeq" in event &&
+        event.sessionSeq !== undefined
+      ) {
         errors.push({
           code: "E_COHORT_FIELD_IN_ZERO_ID",
           path: `${prefix}.sessionSeq`,

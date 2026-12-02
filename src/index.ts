@@ -4,6 +4,7 @@ export const VERSION = "0.1.0" as const;
 
 const APP_ID = /^app_[A-Za-z0-9_-]{8,64}$/;
 const NAME = /^[a-z][a-z0-9_.]{0,63}$/;
+const FLOW_NAME = /^[a-z][a-z0-9_-]{0,47}$/;
 const LOCALE = /^[a-z]{2,3}(?:-[A-Za-z]{2,4}){0,3}$/;
 const PARAM_KEY = /^[A-Za-z][A-Za-z0-9_.-]{0,31}$/;
 const SENSITIVE_KEY =
@@ -55,6 +56,7 @@ const NON_ISO_REGIONS = new Set([
 const INIT_OPTIONS = new Set([
   "appId",
   "ingestKey",
+  "apiKey",
   "appVersion",
   "platform",
   "endpoint",
@@ -65,6 +67,8 @@ const INIT_OPTIONS = new Set([
   "deviceClass",
   "osMajor",
   "debug",
+  "dryRun",
+  "allowWebdriver",
 ]);
 const MAX_EVENTS = MAX_EVENTS_PER_BATCH;
 const MAX_QUEUE_BATCHES = 10;
@@ -96,6 +100,15 @@ type WireEvent =
       viewsBucket: "0" | "1" | "2-3" | "4-6" | "7-10" | "11-20" | "21+";
       entryPage: string;
       exitPage: string;
+    }
+  | {
+      type: "transition";
+      ts: number;
+      flow: string;
+      from: string;
+      to: string;
+      stepIndex?: number;
+      params?: Record<string, ParamValue>;
     };
 export type WebSessionEvent = Extract<WireEvent, { type: "session" }>;
 type DeviceClass = "phone" | "tablet" | "desktop" | "tv" | "watch" | "headset" | "other";
@@ -111,15 +124,28 @@ type PendingBatch = {
   idempotencyKey: string;
 };
 
+type UserAgentData = {
+  mobile?: boolean;
+  getHighEntropyValues?: (hints: string[]) => Promise<{ platformVersion?: string }>;
+};
+
 type BrowserGlobals = {
   navigator?: Navigator & {
     globalPrivacyControl?: boolean;
+    userAgentData?: UserAgentData;
+    maxTouchPoints?: number;
+    userAgent?: string;
+    webdriver?: boolean;
   };
   document?: {
     visibilityState?: string;
     addEventListener(type: string, listener: () => void): void;
     removeEventListener(type: string, listener: () => void): void;
   };
+  matchMedia?: (query: string) => { matches: boolean };
+  screen?: { width?: number; height?: number };
+  innerWidth?: number;
+  innerHeight?: number;
   addEventListener?(type: string, listener: () => void): void;
   removeEventListener?(type: string, listener: () => void): void;
   fetch?: typeof fetch;
@@ -127,7 +153,6 @@ type BrowserGlobals = {
 
 export type InitOptions = {
   appId: string;
-  ingestKey: string;
   appVersion: string;
   platform?: Context["platform"];
   endpoint?: string;
@@ -138,17 +163,20 @@ export type InitOptions = {
   deviceClass?: DeviceClass;
   osMajor?: number;
   debug?: boolean;
-};
+  dryRun?: boolean;
+  allowWebdriver?: boolean;
+} & ({ ingestKey: string; apiKey?: never } | { apiKey: string; ingestKey?: never });
 
 type Config = Required<
   Pick<
     InitOptions,
     "appId" | "appVersion" | "endpoint" | "environment" | "batchSize" | "flushIntervalSeconds"
   >
-> & { ingestKey: string; debug: boolean };
+> & { ingestKey: string; debug: boolean; dryRun: boolean; allowWebdriver: boolean };
 
 let config: Config | undefined;
 let context: Context | undefined;
+let contextReady: Promise<void> | undefined;
 let events: WireEvent[] = [];
 let optedOut = false;
 let stopped = false;
@@ -219,11 +247,11 @@ function validSession(value: unknown): value is WebSessionEvent {
   );
 }
 
-function copyParams(value: unknown): Record<string, ParamValue> | undefined | null {
+function copyParams(value: unknown, max = MAX_PARAM_COUNT): Record<string, ParamValue> | undefined | null {
   if (value === undefined) return undefined;
   if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
   const entries = Object.entries(value);
-  if (entries.length > MAX_PARAM_COUNT) return null;
+  if (entries.length > max) return null;
   const params: Record<string, ParamValue> = {};
   for (const [key, item] of entries) {
     if (!PARAM_KEY.test(key) || key.trim() !== key || SENSITIVE_KEY.test(key)) return null;
@@ -257,6 +285,9 @@ function cleanup(): void {
   removeListeners?.();
   removeListeners = undefined;
 }
+
+const webdriverSuppressed = (): boolean =>
+  config !== undefined && browser().navigator?.webdriver === true && !config.allowWebdriver;
 
 function formatUuidV4(bytes: Uint8Array): string {
   bytes[6] = (bytes[6]! & 0x0f) | 0x40;
@@ -294,19 +325,75 @@ function isIsoRegion(region: string | undefined): region is string {
   }
 }
 
-function makeContext(options: InitOptions): Context {
-  const nav = browser().navigator;
-  const locale = options.locale ?? nav?.language ?? "und";
-  let normalizedLocale: string;
-  try {
-    const parsed = new Intl.Locale(locale);
-    const language = parsed.language.toLowerCase();
-    const region = parsed.region?.toUpperCase();
-    normalizedLocale = isIsoRegion(region) ? `${language}-${region}` : language;
-  } catch {
-    throw new TypeError("invalid locale");
+function detectDeviceClass(
+  options: InitOptions,
+  nav: BrowserGlobals["navigator"],
+  ua: UserAgentData | undefined,
+): DeviceClass {
+  if (options.deviceClass !== undefined) return options.deviceClass;
+  if (ua?.mobile === true) return "phone";
+  const uaStr = nav?.userAgent ?? "";
+  if (
+    /\b(?:smart-?tv|appletv|web0s|tizen|crkey|googletv|android\s+tv|bravia|roku|firetv|aft[a-z0-9]+)\b/i.test(
+      uaStr,
+    )
+  ) {
+    return "tv";
   }
-  if (!LOCALE.test(normalizedLocale)) throw new TypeError("invalid locale");
+  const b = browser();
+  const coarse =
+    b.matchMedia?.("(pointer: coarse)")?.matches === true || (nav?.maxTouchPoints ?? 0) > 0;
+  const minSide = Math.min(
+    b.screen?.width || b.innerWidth || 0,
+    b.screen?.height || b.innerHeight || 0,
+  );
+  if (coarse) {
+    if (
+      (minSide > 0 && minSide < 768) ||
+      /\b(?:iphone|ipod|android.*mobile|mobile)\b/i.test(uaStr)
+    ) {
+      return "phone";
+    }
+    if (minSide >= 768 || /\b(?:ipad|tablet)\b/i.test(uaStr)) return "tablet";
+    return "phone";
+  }
+  return "desktop";
+}
+
+function normalizeLocale(raw: string): string | undefined {
+  const cleaned = raw.trim().replaceAll("_", "-");
+  if (!cleaned) return undefined;
+  try {
+    const loc = new Intl.Locale(cleaned);
+    const parts = [loc.language.toLowerCase()];
+    if (loc.script) {
+      parts.push(loc.script[0]!.toUpperCase() + loc.script.slice(1).toLowerCase());
+    }
+    const region = loc.region?.toUpperCase();
+    if (isIsoRegion(region)) {
+      parts.push(region);
+    }
+    const candidate = parts.join("-");
+    return LOCALE.test(candidate) ? candidate : undefined;
+  } catch {
+    const stripped = cleaned.split(/-(?:u|t|x)(?:-|$)/i)[0] ?? "";
+    const candidate = stripped.split("-").filter(Boolean).slice(0, 3).join("-");
+    return LOCALE.test(candidate) ? candidate : undefined;
+  }
+}
+
+function makeContext(options: InitOptions, ua: UserAgentData | undefined): Context {
+  const nav = browser().navigator;
+  let locale: string;
+  if (options.locale !== undefined) {
+    if (typeof options.locale !== "string") throw new TypeError("invalid locale");
+    const normalized = normalizeLocale(options.locale);
+    if (normalized === undefined) throw new TypeError("invalid locale");
+    locale = normalized;
+  } else {
+    const normalized = typeof nav?.language === "string" ? normalizeLocale(nav.language) : undefined;
+    locale = normalized ?? "und";
+  }
   const osMajor = options.osMajor ?? 0;
   if (!Number.isSafeInteger(osMajor) || osMajor < 0 || osMajor > 999) {
     throw new TypeError("invalid osMajor");
@@ -314,9 +401,9 @@ function makeContext(options: InitOptions): Context {
   return {
     platform: options.platform ?? "web",
     osMajor,
-    deviceClass: options.deviceClass ?? "other",
+    deviceClass: detectDeviceClass(options, nav, ua),
     appVersion: options.appVersion,
-    locale: normalizedLocale,
+    locale,
   };
 }
 
@@ -331,10 +418,11 @@ export function init(options: InitOptions): void {
   if (typeof options.appId !== "string" || !APP_ID.test(options.appId)) {
     throw new TypeError("invalid appId");
   }
-  if (typeof options.ingestKey !== "string" || options.ingestKey.length === 0) {
+  const ingestKey = options.ingestKey ?? options.apiKey;
+  if (typeof ingestKey !== "string" || ingestKey.length === 0) {
     throw new TypeError("ingestKey required");
   }
-  if (/[\u0000-\u0020\u007f]/.test(options.ingestKey)) {
+  if (/[\u0000-\u0020\u007f]/.test(ingestKey)) {
     throw new TypeError("invalid ingestKey");
   }
   if (
@@ -370,6 +458,12 @@ export function init(options: InitOptions): void {
   if (options.debug !== undefined && typeof options.debug !== "boolean") {
     throw new TypeError("invalid debug");
   }
+  if (options.dryRun !== undefined && typeof options.dryRun !== "boolean") {
+    throw new TypeError("invalid dryRun");
+  }
+  if (options.allowWebdriver !== undefined && typeof options.allowWebdriver !== "boolean") {
+    throw new TypeError("invalid allowWebdriver");
+  }
   const batchSize = options.batchSize ?? 25;
   const flushIntervalSeconds = options.flushIntervalSeconds ?? 30;
   if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > MAX_EVENTS) {
@@ -382,7 +476,9 @@ export function init(options: InitOptions): void {
   ) {
     throw new TypeError("invalid flushIntervalSeconds");
   }
-  const nextContext = makeContext(options);
+  const nav = browser().navigator;
+  const ua = nav?.userAgentData;
+  const nextContext = makeContext(options, ua);
 
   flushAbortController?.abort();
   flushAbortController = undefined;
@@ -390,21 +486,41 @@ export function init(options: InitOptions): void {
   cleanup();
   config = {
     appId: options.appId,
-    ingestKey: options.ingestKey,
+    ingestKey,
     appVersion: options.appVersion,
     endpoint,
     environment: options.environment ?? "production",
     batchSize,
     flushIntervalSeconds,
     debug: options.debug ?? false,
+    dryRun: options.dryRun ?? false,
+    allowWebdriver: options.allowWebdriver ?? false,
   };
-  const nav = browser().navigator;
+  if (nav?.webdriver === true && !config.allowWebdriver) {
+    diagnostic("webdriver suppressed");
+  }
   context = nextContext;
   optedOut ||= nav?.globalPrivacyControl === true;
   stopped = false;
   events = [];
   pendingBatch = undefined;
   flushing = false;
+  if (options.osMajor === undefined && ua?.getHighEntropyValues !== undefined) {
+    const activeGeneration = generation;
+    contextReady = ua
+      .getHighEntropyValues(["platformVersion"])
+      .then(({ platformVersion }) => {
+        if (generation !== activeGeneration) return;
+        const major = Number.parseInt(platformVersion ?? "", 10);
+        if (Number.isSafeInteger(major) && major >= 0 && major <= 999) context!.osMajor = major;
+      })
+      .catch(() => diagnostic("client hints unavailable"))
+      .finally(() => {
+        if (generation === activeGeneration) contextReady = undefined;
+      });
+  } else {
+    contextReady = undefined;
+  }
   const doc = browser().document;
   const win = browser();
   if (doc !== undefined && win.addEventListener !== undefined) {
@@ -434,7 +550,7 @@ function enqueue(
   if (config === undefined) throw new Error("init() required");
   try {
     if (gpc()) return;
-    if (stopped || optedOut) return;
+    if (stopped || optedOut || webdriverSuppressed()) return;
     if (
       typeof name !== "string" ||
       !NAME.test(name) ||
@@ -524,6 +640,79 @@ export function value(
   }
 }
 
+export type TransitionOptions = {
+  stepIndex?: number;
+  params?: Record<string, ParamValue>;
+  ts?: number;
+};
+
+/**
+ * Send a Zero-ID transition event: an aggregate-only stage→stage edge inside one named flow.
+ * Never carries cohortHash (aggregate-only by design). Malformed input is dropped with a
+ * debug diagnostic, never sent.
+ */
+export function transition(
+  flow: string,
+  from: string,
+  to: string,
+  options: TransitionOptions = {},
+): void {
+  if (config === undefined) throw new Error("init() required");
+  try {
+    if (gpc()) return;
+    if (stopped || optedOut || webdriverSuppressed()) return;
+    if (typeof flow !== "string" || !FLOW_NAME.test(flow) || SENSITIVE_VALUE.test(flow)) {
+      diagnostic("bad flow name");
+      return;
+    }
+    if (
+      typeof from !== "string" ||
+      !NAME.test(from) ||
+      from.startsWith("app.") ||
+      SENSITIVE_VALUE.test(from) ||
+      typeof to !== "string" ||
+      !NAME.test(to) ||
+      to.startsWith("app.") ||
+      SENSITIVE_VALUE.test(to)
+    ) {
+      diagnostic("bad stage");
+      return;
+    }
+    if (options === null || typeof options !== "object" || Array.isArray(options)) {
+      diagnostic("bad options");
+      return;
+    }
+    if (Object.keys(options).some((key) => key !== "stepIndex" && key !== "params" && key !== "ts")) {
+      diagnostic("bad options");
+      return;
+    }
+    if (
+      options.stepIndex !== undefined &&
+      (!Number.isInteger(options.stepIndex) || options.stepIndex < 1 || options.stepIndex > 20)
+    ) {
+      diagnostic("bad stepIndex");
+      return;
+    }
+    const params = copyParams(options.params, 2);
+    if (params === null) {
+      diagnostic("bad params");
+      return;
+    }
+    const ts = options.ts ?? Math.floor(Date.now() / 60_000) * 60;
+    if (!Number.isSafeInteger(ts) || ts < 0 || ts > 253_402_300_799 || ts % 60 !== 0) {
+      diagnostic("bad ts");
+      return;
+    }
+    const event: WireEvent = { type: "transition", ts, flow, from, to };
+    if (options.stepIndex !== undefined) event.stepIndex = options.stepIndex;
+    if (params !== undefined) event.params = params;
+    queueEvent(event, config.batchSize);
+    if (events.length >= config.batchSize) void flush();
+  } catch {
+    diagnostic("invalid event");
+  }
+}
+
 function makePayload(active: Config, batchEvents: WireEvent[]): string {
   return JSON.stringify({
     v: 1,
@@ -542,7 +731,8 @@ export async function flush(pageExit = false): Promise<void> {
     active === undefined ||
     stopped ||
     optedOut ||
-    active.debug ||
+    active.dryRun ||
+    webdriverSuppressed() ||
     flushing ||
     (events.length === 0 && pendingBatch === undefined)
   ) {
@@ -552,6 +742,8 @@ export async function flush(pageExit = false): Promise<void> {
   const activeGeneration = generation;
   flushing = true;
   try {
+    if (!pageExit && contextReady !== undefined) await contextReady;
+    if (generation !== activeGeneration) return;
     if (optedOut || stopped || gpc()) {
       optedOut = true;
       events = [];
@@ -637,7 +829,8 @@ export async function flush(pageExit = false): Promise<void> {
         events.length > 0 &&
         !stopped &&
         !optedOut &&
-        !active.debug
+        !active.dryRun &&
+        !webdriverSuppressed()
       ) {
         void flush(pageExit);
       }
@@ -654,7 +847,7 @@ export function optOut(): void {
 
 /** Internal hook used by the optional SPA tracker to enqueue an aggregate boundary event. */
 export function recordWebSession(session: WebSessionEvent): void {
-  if (config === undefined || stopped || optedOut || gpc()) return;
+  if (config === undefined || stopped || optedOut || gpc() || webdriverSuppressed()) return;
   if (!validSession(session)) {
     diagnostic("bad session");
     return;
@@ -674,6 +867,7 @@ export default {
   feature,
   event,
   value,
+  transition,
   flush,
   optOut,
   optIn,

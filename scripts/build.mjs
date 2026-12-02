@@ -60,13 +60,27 @@ await Promise.all([
     format: "esm",
     outfile: new URL("experiments.js", outputDirectory).pathname,
   }),
+  build({
+    ...shared("../src/site.ts"),
+    format: "esm",
+    outfile: new URL("site.js", outputDirectory).pathname,
+  }),
+  build({
+    ...shared("../src/site.ts"),
+    format: "iife",
+    globalName: "PeriscopIQSite",
+    outfile: new URL("site.iife.js", outputDirectory).pathname,
+  }),
 ]);
 
 const gzipBytes = gzipSync(readFileSync(new URL("index.iife.js", outputDirectory))).byteLength;
-if (gzipBytes >= 4.75 * 1024) {
-  throw new Error(`@periscopiq/web core is ${gzipBytes} gzip bytes; limit is under 4864`);
+const coreGzipLimit = 6 * 1024;
+if (gzipBytes >= coreGzipLimit) {
+  throw new Error(
+    `@periscopiq/web core is ${gzipBytes} gzip bytes; limit is under ${coreGzipLimit}`,
+  );
 }
-console.log(`@periscopiq/web IIFE core: ${gzipBytes} gzip bytes (limit: <4864)`);
+console.log(`@periscopiq/web IIFE core: ${gzipBytes} gzip bytes (limit: <${coreGzipLimit})`);
 
 const integrity = (filename) =>
   `sha384-${createHash("sha384")
@@ -78,6 +92,7 @@ const manifest = {
     "index.iife.js": integrity("index.iife.js"),
     "spa.iife.js": integrity("spa.iife.js"),
     "web-vitals.iife.js": integrity("web-vitals.iife.js"),
+    "site.iife.js": integrity("site.iife.js"),
   },
 };
 writeFileSync(

@@ -2,6 +2,7 @@ import type { WebPageContext, WebSessionEvent } from "./index";
 
 export type RouteReporter = (name: string, options?: { web: WebPageContext }) => void;
 export type RouteNormalizer = (pathname: string) => string;
+export type PathResolver = (pathname: string, routeName: string) => string;
 type DurationBucket = "lt10s" | "10-30s" | "30s-1m" | "1-3m" | "3-10m" | "10-30m" | "30m+";
 type ViewsBucket = "0" | "1" | "2-3" | "4-6" | "7-10" | "11-20" | "21+";
 export type WebSessionReporter = (session: WebSessionEvent) => void;
@@ -29,6 +30,7 @@ export function startAutomaticViews(
   report: RouteReporter,
   normalizeRoute: RouteNormalizer = defaultRouteName,
   reportSession?: WebSessionReporter,
+  resolvePath?: PathResolver,
 ): () => void {
   const history = globalThis.history;
   const location = globalThis.location;
@@ -42,16 +44,24 @@ export function startAutomaticViews(
   let sessionViews = 0;
   let sessionEnded = false;
   const recordRoute = () => {
+    const pathname = location.pathname;
     let name: string;
     try {
-      name = normalizeRoute(location.pathname);
+      name = normalizeRoute(pathname);
     } catch {
       warnCallbackFailure("SPA route normalizer");
       return;
     }
     if (typeof name !== "string" || !EVENT_NAME.test(name) || name === currentRoute) return;
     currentRoute = name;
-    const web = pageContext(name, location.search, globalThis.document?.referrer, firstPage);
+    const web = pageContext(
+      pathname,
+      name,
+      location.search,
+      globalThis.document?.referrer,
+      firstPage,
+      resolvePath,
+    );
     firstPage = false;
     if (sessionStartedAt === undefined) {
       sessionStartedAt = Date.now();
@@ -92,6 +102,17 @@ export function startAutomaticViews(
     if (globalThis.document?.visibilityState === "hidden") endSession();
   };
   const onPageHide = () => endSession();
+  const onPageShow = (ev: Event) => {
+    if ((ev as { persisted?: boolean })?.persisted !== true) return;
+    sessionEnded = false;
+    sessionStartedAt = undefined;
+    entryPage = undefined;
+    exitPage = undefined;
+    sessionViews = 0;
+    currentRoute = undefined;
+    firstPage = false;
+    recordRoute();
+  };
   // Keep exact references so cleanup restores the original History method identities.
   // eslint-disable-next-line @typescript-eslint/unbound-method
   const originalPushState = history.pushState;
@@ -114,6 +135,7 @@ export function startAutomaticViews(
   globalThis.addEventListener("popstate", onPopState);
   globalThis.document?.addEventListener("visibilitychange", onVisibilityChange);
   globalThis.addEventListener("pagehide", onPageHide);
+  globalThis.addEventListener("pageshow", onPageShow);
   recordRoute();
 
   return () => {
@@ -122,6 +144,7 @@ export function startAutomaticViews(
     globalThis.removeEventListener("popstate", onPopState);
     globalThis.document?.removeEventListener("visibilitychange", onVisibilityChange);
     globalThis.removeEventListener("pagehide", onPageHide);
+    globalThis.removeEventListener("pageshow", onPageShow);
   };
 }
 
@@ -145,20 +168,50 @@ function viewsBucket(views: number): ViewsBucket {
   return "21+";
 }
 
+const stripWww = (host: string): string => host.replace(/^www\./, "");
+
+function sanitizePath(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "/";
+  return trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
+}
+
 function pageContext(
+  pathname: string,
   routeName: string,
   search: string,
   referrer: string | undefined,
   includeAttribution: boolean,
+  resolvePath?: PathResolver,
 ): WebPageContext {
-  const path = routeName.startsWith("page.") ? `/${routeName.slice(5).replaceAll(".", "/")}` : "/";
+  let resolved: string | undefined;
+  if (resolvePath !== undefined) {
+    try {
+      resolved = sanitizePath(resolvePath(pathname, routeName));
+    } catch {
+      warnCallbackFailure("SPA path resolver");
+    }
+  }
+  const path =
+    resolved ??
+    (routeName === "page" || routeName === "page.home"
+      ? "/"
+      : routeName.startsWith("page.")
+        ? `/${routeName.slice(5).replaceAll(".", "/")}`
+        : "/");
   const web: WebPageContext = { path: path === "" ? "/" : path };
   if (!includeAttribution) return web;
 
   if (referrer) {
     try {
       const hostname = new URL(referrer).hostname.toLowerCase();
-      if (hostname && !hostname.includes(":") && !/^\d{1,3}(?:\.\d{1,3}){3}$/.test(hostname)) {
+      const currentHost = globalThis.location?.hostname?.toLowerCase();
+      if (
+        hostname &&
+        !hostname.includes(":") &&
+        !/^\d{1,3}(?:\.\d{1,3}){3}$/.test(hostname) &&
+        (!currentHost || stripWww(hostname) !== stripWww(currentHost))
+      ) {
         web.referrerDomain = hostname;
       }
     } catch {

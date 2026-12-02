@@ -49,7 +49,7 @@ describe("optional SPA view tracker", () => {
       "page.checkout",
       "page.orders.id",
     ]);
-    expect(report.mock.calls[0]?.[1]).toEqual({ web: { path: "/home" } });
+    expect(report.mock.calls[0]?.[1]).toEqual({ web: { path: "/" } });
     expect(report.mock.calls[1]?.[1]).toEqual({ web: { path: "/checkout" } });
     expect(normalizeRoute.mock.calls.map(([path]) => path)).toEqual([
       "/home",
@@ -137,5 +137,64 @@ describe("optional SPA view tracker", () => {
     stop();
     expect(report).toHaveBeenCalledTimes(2);
     expect(console.warn).toHaveBeenCalledTimes(2);
+  });
+
+  it("maps page.home and page to '/', supports resolvePath, strips apex/www self-referrers, and resets on BFCache pageshow", () => {
+    const historyApi = { pushState: vi.fn(), replaceState: vi.fn() };
+    const handlers = new Map<string, EventListener>();
+    vi.stubGlobal("history", historyApi);
+    vi.stubGlobal("location", { pathname: "/", search: "", hostname: "www.buzzerbout.com" });
+    vi.stubGlobal("document", {
+      referrer: "https://buzzerbout.com/landing",
+      visibilityState: "visible",
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    });
+    vi.stubGlobal("addEventListener", (type: string, handler: EventListener) =>
+      handlers.set(type, handler),
+    );
+    vi.stubGlobal("removeEventListener", (type: string) => handlers.delete(type));
+
+    const report = vi.fn<RouteReporter>();
+    const reportSession = vi.fn();
+    const stop = startAutomaticViews(report, () => "page.home", reportSession);
+    expect(report.mock.calls[0]?.[1]).toEqual({ web: { path: "/" } });
+
+    // End session on pagehide, then restore from BFCache
+    handlers.get("pagehide")?.(new Event("pagehide"));
+    expect(reportSession).toHaveBeenCalledTimes(1);
+
+    const nonPersisted = Object.assign(new Event("pageshow"), { persisted: false });
+    handlers.get("pageshow")?.(nonPersisted);
+    expect(report).toHaveBeenCalledTimes(1);
+
+    const persisted = Object.assign(new Event("pageshow"), { persisted: true });
+    handlers.get("pageshow")?.(persisted);
+    expect(report).toHaveBeenCalledTimes(2);
+    expect(report.mock.calls[1]?.[1]).toEqual({ web: { path: "/" } });
+
+    handlers.get("pagehide")?.(new Event("pagehide"));
+    expect(reportSession).toHaveBeenCalledTimes(2);
+    stop();
+    expect(handlers.has("pageshow")).toBe(false);
+
+    // Custom resolvePath (sanitized to start with '/') and external referrer preserved
+    vi.stubGlobal("location", { pathname: "/shop/item", search: "", hostname: "buzzerbout.com" });
+    vi.stubGlobal("document", {
+      referrer: "https://google.com/search?q=buzzerbout",
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    });
+    const customReport = vi.fn<RouteReporter>();
+    const stopCustom = startAutomaticViews(
+      customReport,
+      () => "page.shop.item",
+      undefined,
+      () => "shop/item",
+    );
+    expect(customReport.mock.calls[0]?.[1]).toEqual({
+      web: { path: "/shop/item", referrerDomain: "google.com" },
+    });
+    stopCustom();
   });
 });

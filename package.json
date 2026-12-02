@@ -38,6 +38,10 @@
       "types": "./dist/experiments.d.ts",
       "import": "./dist/experiments.js"
     },
+    "./site": {
+      "types": "./dist/site.d.ts",
+      "import": "./dist/site.js"
+    },
     "./package.json": "./package.json"
   },
   "publishConfig": {

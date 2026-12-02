@@ -172,3 +172,92 @@ export async function sendBatch(options: {
   }
   return "dropped";
 }
+
+/** Flow namespace grammar: lowercase letter then up to 47 chars of `[a-z0-9_-]` (1-48 chars). */
+export const FLOW_NAME_REGEX = /^[a-z][a-z0-9_-]{0,47}$/;
+/** Transition stage-name grammar: same bounded vocabulary as an event name. */
+export const STAGE_NAME_REGEX = /^[a-z][a-z0-9_.]{0,63}$/;
+/** Maximum step index on a transition event. */
+export const MAX_STEP_INDEX = 20;
+/** Maximum params on a transition event — only low-cardinality segmentation keys. */
+export const MAX_TRANSITION_PARAMS = 2;
+
+export type TransitionParamValue = string | number | boolean;
+export type TransitionEvent = {
+  type: "transition";
+  ts: number;
+  flow: string;
+  from: string;
+  to: string;
+  stepIndex?: number;
+  params?: Record<string, TransitionParamValue>;
+};
+
+export function isValidFlowName(flow: string): boolean {
+  return FLOW_NAME_REGEX.test(flow);
+}
+
+export function isValidStageName(stage: string): boolean {
+  // The reserved `app.*` namespace is the server's; ordinary event paths reject it.
+  return STAGE_NAME_REGEX.test(stage) && !stage.startsWith("app.");
+}
+
+export function isValidStepIndex(stepIndex: unknown): stepIndex is number {
+  return (
+    typeof stepIndex === "number" &&
+    Number.isInteger(stepIndex) &&
+    stepIndex >= 1 &&
+    stepIndex <= MAX_STEP_INDEX
+  );
+}
+
+export function isValidTransitionParams(
+  params: unknown,
+): params is Record<string, TransitionParamValue> {
+  if (params === undefined) return true;
+  if (params === null || typeof params !== "object" || Array.isArray(params)) return false;
+  const entries = Object.entries(params);
+  return (
+    entries.length <= MAX_TRANSITION_PARAMS &&
+    entries.every(
+      ([key, item]) =>
+        PARAM_KEY.test(key) &&
+        key.trim() === key &&
+        (typeof item === "string"
+          ? item.length <= 100
+          : typeof item === "number"
+            ? isValidNumber(item)
+            : typeof item === "boolean"),
+    )
+  );
+}
+
+/**
+ * Build a wire-valid transition event, or undefined when the caller's input is invalid
+ * (the caller drops, never crashes — matching the SDK contract for malformed events).
+ * `ts` is quantized to the minute unless an explicit multiple-of-60 value is supplied.
+ */
+export function buildTransitionEvent(options: {
+  flow: string;
+  from: string;
+  to: string;
+  stepIndex?: number;
+  params?: Record<string, TransitionParamValue>;
+  ts?: number;
+}): TransitionEvent | undefined {
+  const { flow, from, to } = options;
+  if (!isValidFlowName(flow)) return undefined;
+  if (!isValidStageName(from) || !isValidStageName(to)) return undefined;
+  if (options.stepIndex !== undefined && !isValidStepIndex(options.stepIndex)) return undefined;
+  if (!isValidTransitionParams(options.params)) return undefined;
+  const ts = options.ts ?? Math.floor(Date.now() / 60_000) * 60;
+  if (!Number.isSafeInteger(ts) || ts < 0 || ts > 253_402_300_799 || ts % 60 !== 0) {
+    return undefined;
+  }
+  const event: TransitionEvent = { type: "transition", ts, flow, from, to };
+  if (options.stepIndex !== undefined) event.stepIndex = options.stepIndex;
+  if (options.params !== undefined) {
+    event.params = { ...options.params };
+  }
+  return event;
+}

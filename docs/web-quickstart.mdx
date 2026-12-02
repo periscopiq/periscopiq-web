@@ -70,12 +70,6 @@ or other user-provided values in event names or parameters. See [event names, pa
 rules](/concepts/events/) before adding custom instrumentation. `flush()` sends the buffered event
 immediately instead of waiting for the normal batch interval.
 
-The SDK uses `other` for device class and `0` for OS major by default rather than inspecting
-device or high-entropy browser hints. Locale is normalized to its language plus an explicit
-ISO 3166-1 alpha-2 region when one is present (for example, `zh-Hant-TW` becomes `zh-TW`). It
-does not infer a region from language or script when none is present, leaving the edge to use its
-country signal.
-
 For a single-page app, `startAutomaticViews` reports the initial route and later History API
 changes. Its normalizer receives only the pathname; map routes to static names and never return
 route IDs or user-provided content. The SDK sends a normalized path, extracts only the referrer
@@ -94,7 +88,7 @@ when using a different version.
 ```html
 <script
   src="https://cdn.jsdelivr.net/npm/@periscopiq/web@0.1.0/dist/index.iife.js"
-  integrity="sha384-kuH6Dp72MVshNp+PyIJeLCUwwFbRBcLXK9k36jvBcz5wi2loPNJ5cUqsdcnBst4B"
+  integrity="sha384-f4Vuk+TDmm9xWboT2BA4bycP3tf0WFZLqYgQEH6R5iJicUBCD1Urc3He1JKtSzN9"
   crossorigin="anonymous"
 ></script>
 <script>
@@ -117,7 +111,7 @@ The script-tag core sends manual events. For automatic SPA views, also load the 
 ```html
 <script
   src="https://cdn.jsdelivr.net/npm/@periscopiq/web@0.1.0/dist/spa.iife.js"
-  integrity="sha384-FHm/3/+WVy4FEXYiCbPbKkw1A0axoO/vUapXnNnCsF9oIynG4cfxI1Bzvhj5MkrT"
+  integrity="sha384-CvA/7VJMB9v2pDX1uqqKdoNPebUmGSUZDcv7VvDqUz+GP3UW32qBIE2uqMd3X662"
   crossorigin="anonymous"
 ></script>
 <script>
@@ -128,6 +122,28 @@ The script-tag core sends manual events. For automatic SPA views, also load the 
   );
 </script>
 ```
+
+### Strict-CSP static sites (zero `'unsafe-inline'`)
+
+For static or multi-page sites that disallow inline `<script>` tags, load `site.iife.js` with
+`data-*` attributes (or `<meta name="pq-*" content="...">` tags):
+
+```html
+<script
+  defer
+  src="https://cdn.jsdelivr.net/npm/@periscopiq/web@0.1.0/dist/site.iife.js"
+  integrity="sha384-c/Hq3t0QDlI6WnK1rRXRyprzT8a/mU5LeQsvYdOVSTSgwrr1zpdK+Xi8HJ/kSImu"
+  crossorigin="anonymous"
+  data-app-id="app_example01"
+  data-ingest-key="YOUR_PUBLIC_INGEST_KEY"
+  data-app-version="1.0.0"
+  data-environment="debug"
+></script>
+```
+
+It automatically tracks normalized routes, session boundaries, optional Web Vitals
+(`data-web-vitals="true"`), and declarative `data-pq-event` / `data-pq-feature` clicks without
+inline JavaScript.
 
 ## 3. Verify the event
 
