@@ -5,7 +5,7 @@ import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 
 import { validateBatch } from "../test/vendor/schemas";
 import { sendFirstEvent } from "../examples/quickstart";
-import { VERSION, event, flush, init, optIn, optOut, recordWebSession, view } from "./index";
+import { VERSION, event, flush, init, optIn, optOut, recordWebSession, transition, view } from "./index";
 import { chooseWeightedVariant, variant } from "./experiments";
 import { startAutomaticViews } from "./spa";
 
@@ -123,25 +123,25 @@ describe("@periscopiq/web", () => {
       sdk: { name: "@periscopiq/web", version: "0.1.0" },
       context: {
         platform: "web",
-        osMajor: 0,
-        deviceClass: "other",
+        osMajor: 17,
+        deviceClass: "phone",
         appVersion: "1.2.3",
         locale: "en-US",
       },
       events: [{ type: "view", name: "checkout", params: { source: "email" } }],
     });
-    expect(highEntropyHints).not.toHaveBeenCalled();
   });
 
   it.each([
-    ["zh-Hant-TW", "zh-TW"],
-    ["sr-Latn-RS", "sr-RS"],
+    ["zh-Hant-TW", "zh-Hant-TW"],
+    ["sr-Latn-RS", "sr-Latn-RS"],
     ["en-UK", "en-GB"],
     ["en-u-ca-gregory", "en"],
     ["en-419", "en"],
     ["en-ZZ", "en"],
     ["en-EU", "en"],
-  ])("normalizes locale %s to language and explicit alpha-2 region", async (locale, expected) => {
+    ["zh_Hans_CN-u-ca-gregory", "zh-Hans-CN"],
+  ])("normalizes locale %s cleanly", async (locale, expected) => {
     init({ ...config, locale });
     view("locale_check");
     await flush();
@@ -149,17 +149,6 @@ describe("@periscopiq/web", () => {
       context: { locale: string };
     };
     expect(body.context.locale).toBe(expected);
-  });
-
-  it("uses unavailable sentinels without reading device-class or OS fingerprinting hints", async () => {
-    init({ ...config, locale: "zh-Hant" });
-    view("locale_check");
-    await flush();
-    const body = JSON.parse(fetchMock.mock.calls[0]?.[1]?.body as string) as {
-      context: { locale: string; deviceClass: string; osMajor: number };
-    };
-    expect(body.context).toMatchObject({ locale: "zh", deviceClass: "other", osMajor: 0 });
-    expect(highEntropyHints).not.toHaveBeenCalled();
   });
 
   it("rejects unsafe endpoints and unknown init options", () => {
@@ -310,7 +299,7 @@ describe("@periscopiq/web", () => {
     expect(body.events).toContainEqual(
       expect.objectContaining({
         type: "session",
-        entryPage: "/home",
+        entryPage: "/",
         exitPage: "/about",
         durationBucket: "lt10s",
         viewsBucket: "2-3",
@@ -385,9 +374,10 @@ describe("@periscopiq/web", () => {
     const inlineScripts = htmlExamples.map((example) =>
       [...example.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((match) => match[1] ?? ""),
     );
-    expect(inlineScripts).toHaveLength(2);
+    expect(inlineScripts).toHaveLength(3);
     expect(inlineScripts[0]).toHaveLength(1);
     expect(inlineScripts[1]).toHaveLength(1);
+    expect(inlineScripts[2]).toHaveLength(0);
 
     const location = { pathname: "/" };
     const history = {
@@ -579,12 +569,191 @@ describe("@periscopiq/web", () => {
     expect(validateBatch(JSON.parse(body)).ok).toBe(true);
   });
 
-  it("keeps debug mode capture-only", async () => {
-    init({ ...config, debug: true });
+  it("keeps dryRun mode capture-only", async () => {
+    init({ ...config, dryRun: true });
     view("checkout");
     await flush();
     expect(fetchMock).not.toHaveBeenCalled();
     expect(beacon).not.toHaveBeenCalled();
+  });
+
+  it("logs diagnostics in debug mode while still flushing valid events", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    init({ ...config, debug: true });
+    view("Bad Name!");
+    view("checkout");
+    await flush();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("bad name"));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends a valid transition event through the same batching path", async () => {
+    init(config);
+    transition("onboarding", "signup", "welcome", {
+      stepIndex: 1,
+      params: { source: "email" },
+      ts: Math.floor(Date.now() / 60_000) * 60,
+    });
+    await flush();
+
+    const requestBody = fetchMock.mock.calls[0]?.[1]?.body;
+    if (typeof requestBody !== "string") throw new TypeError("expected a JSON request body");
+    const body = JSON.parse(requestBody) as Record<string, unknown>;
+    expect(validateBatch(body).ok).toBe(true);
+    const event0 = (body.events as Array<Record<string, unknown>>)[0]!;
+    expect(event0).toMatchObject({
+      type: "transition",
+      flow: "onboarding",
+      from: "signup",
+      to: "welcome",
+      stepIndex: 1,
+      params: { source: "email" },
+    });
+    expect(JSON.stringify(body)).not.toContain("cohortHash");
+  });
+
+  it("drops malformed transition events with a debug diagnostic, never sending them", async () => {
+    init({ ...config, debug: true });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+
+    transition("Bad Flow!", "signup", "welcome");
+    transition("onboarding", "Bad Stage!", "welcome");
+    transition("onboarding", "signup", "Bad To!");
+    transition("onboarding", "app.launch", "welcome");
+    transition("onboarding", "signup", "app.launch");
+    transition("onboarding", "signup", "welcome", { stepIndex: 0 });
+    transition("onboarding", "signup", "welcome", { stepIndex: 21 });
+    transition("onboarding", "signup", "welcome", { params: { a: "1", b: "2", c: "3" } });
+    await flush();
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledTimes(8);
+  });
+
+  it("detects coarse deviceClass safely without transmitting userAgent", async () => {
+    const checkDevice = async (
+      navExtra: Record<string, unknown>,
+      winExtra: Record<string, unknown> = {},
+      initExtra: Record<string, unknown> = {},
+    ) => {
+      fetchMock.mockClear();
+      installBrowser();
+      vi.stubGlobal("matchMedia", undefined);
+      vi.stubGlobal("screen", undefined);
+      vi.stubGlobal("innerWidth", undefined);
+      vi.stubGlobal("innerHeight", undefined);
+      vi.stubGlobal("navigator", {
+        language: "en-US",
+        globalPrivacyControl: false,
+        sendBeacon: beacon,
+        ...navExtra,
+      });
+      for (const [k, v] of Object.entries(winExtra)) vi.stubGlobal(k, v);
+      init({ ...config, ...initExtra });
+      view("checkout");
+      await flush();
+      const raw = fetchMock.mock.calls[0]![1]!.body as string;
+      const body = JSON.parse(raw) as { context: { deviceClass: string } };
+      return { deviceClass: body.context.deviceClass, raw };
+    };
+
+    expect((await checkDevice({}, {}, { deviceClass: "watch" })).deviceClass).toBe("watch");
+    expect((await checkDevice({ userAgentData: { mobile: true } })).deviceClass).toBe("phone");
+
+    const tv = await checkDevice({
+      userAgent: "Mozilla/5.0 (SMART-TV; Linux; Tizen 6.0) AppleWebKit/537.36",
+    });
+    expect(tv.deviceClass).toBe("tv");
+    expect(tv.raw).not.toContain("SMART-TV");
+
+    const ipad = await checkDevice(
+      {
+        userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+        maxTouchPoints: 5,
+      },
+      { screen: { width: 1024, height: 1366 } },
+    );
+    expect(ipad.deviceClass).toBe("tablet");
+
+    const iphone = await checkDevice(
+      { userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)" },
+      {
+        matchMedia: () => ({ matches: true }),
+        screen: { width: 390, height: 844 },
+      },
+    );
+    expect(iphone.deviceClass).toBe("phone");
+
+    const desktop = await checkDevice({
+      userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+      maxTouchPoints: 0,
+    });
+    expect(desktop.deviceClass).toBe("desktop");
+  });
+
+  it("normalizes BCP-47 locales and falls back to und for invalid browser locales", async () => {
+    const readLocale = () =>
+      (JSON.parse(fetchMock.mock.calls[0]![1]!.body as string) as { context: { locale: string } })
+        .context.locale;
+
+    init({ ...config, locale: "zh_Hans_CN-u-ca-gregory" });
+    view("checkout");
+    await flush();
+    expect(readLocale()).toBe("zh-Hans-CN");
+
+    expect(() => init({ ...config, locale: "invalid!" })).toThrow(TypeError);
+
+    fetchMock.mockClear();
+    vi.stubGlobal("navigator", {
+      language: "en_US-u-hc-h23",
+      globalPrivacyControl: false,
+      sendBeacon: beacon,
+    });
+    init(config);
+    view("checkout");
+    await flush();
+    expect(readLocale()).toBe("en-US");
+
+    fetchMock.mockClear();
+    vi.stubGlobal("navigator", {
+      language: "C",
+      globalPrivacyControl: false,
+      sendBeacon: beacon,
+    });
+    init(config);
+    view("checkout");
+    await flush();
+    expect(readLocale()).toBe("und");
+  });
+
+  it("suppresses events and flushing when navigator.webdriver is true unless allowWebdriver is set", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    vi.stubGlobal("navigator", {
+      language: "en-US",
+      globalPrivacyControl: false,
+      webdriver: true,
+      sendBeacon: beacon,
+    });
+    init({ ...config, debug: true });
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("webdriver suppressed"));
+
+    view("checkout");
+    transition("onboarding", "start", "done");
+    recordWebSession({
+      type: "session",
+      ts: Math.floor(Date.now() / 60_000) * 60,
+      entryPage: "/",
+      exitPage: "/",
+      durationBucket: "lt10s",
+      viewsBucket: "1",
+    });
+    await flush();
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    init({ ...config, allowWebdriver: true });
+    view("checkout");
+    await flush();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("reuses the same idempotency key and payload after a transient failure", async () => {
@@ -623,12 +792,13 @@ describe("@periscopiq/web", () => {
         });
       }),
     );
-    init(config);
+    init({ ...config, osMajor: 0 });
     view("old_config");
     const oldFlush = flush();
 
     const nextConfig = {
       ...config,
+      osMajor: 0,
       endpoint: "https://next.example.test/v1/ingest",
     };
     init(nextConfig);

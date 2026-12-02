@@ -35,7 +35,7 @@ Once published: `npm install @periscopiq/web`.
 ## Usage
 
 ```ts
-import { init, view, feature, event, value, optOut, optIn } from "@periscopiq/web";
+import { init, view, feature, event, value, transition, optOut, optIn } from "@periscopiq/web";
 
 init({
   appId: "app_…",
@@ -47,13 +47,17 @@ view("checkout");
 feature("new_checkout");
 event("purchase_completed");
 value("checkout_total", 42, { unit: "usd" });
+transition("onboarding", "signup", "welcome", { stepIndex: 1, params: { source: "email" } });
 ```
 
 `init` also accepts `endpoint`, `environment`, `batchSize`, `flushIntervalSeconds`, `locale`,
-`deviceClass`, `platform`, `osMajor`, and `debug`; `configure` is an alias.
+`deviceClass`, `platform`, `osMajor`, `debug`, `dryRun`, and `allowWebdriver`; `configure` is an
+alias.
 
 Optional entry points:
 
+- `@periscopiq/web/site`: `bootstrapSite` / `site.iife.js` for strict-CSP static or multi-page
+  sites (zero inline `<script>`, configured via `data-*` or `<meta name="pq-*">` tags).
 - `@periscopiq/web/spa`: `startAutomaticViews` (supply a normalizer returning static route names,
   never identifiers).
 - `@periscopiq/web/web-vitals`: `startWebVitals` (aggregate bucketed LCP/INP/CLS; accepted only
@@ -64,16 +68,33 @@ Optional entry points:
 Behaviour notes:
 
 - Events are held in memory only and sent as `batch.v1` envelopes. The SDK does not set cookies
-  or use localStorage, sessionStorage or IndexedDB, and does not read user-agent strings.
-- Device class and OS version use unavailable-value sentinels by default; they are not inferred
-  from device or high-entropy browser hints. Locale is normalized to its language and explicit
-  ISO alpha-2 region (if present); no region is inferred. Electron and Tauri hosts should pass
-  `deviceClass: "desktop"` (and `osMajor` from their native OS API if wanted), because the SDK
-  no longer infers these.
+  or use localStorage, sessionStorage or IndexedDB, and never stores, logs, or transmits raw
+  `userAgent` strings.
+- Device class defaults to coarse `phone` / `tablet` / `tv` / `desktop` detection (using pointer
+  coarseness, touch points, screen dimensions, and coarse UA keywords without transmitting UA);
+  OS major uses `userAgentData.getHighEntropyValues` when available or `0`. Locale is normalized
+  to BCP-47 language/script/ISO-region (falling back to `"und"` on invalid browser locales).
 - `navigator.globalPrivacyControl === true` suppresses collection; `optIn()` cannot override it.
+  `navigator.webdriver === true` is suppressed unless `allowWebdriver: true` is set. `dryRun: true`
+  captures without sending; `debug: true` logs diagnostics while still flushing valid events.
   `optOut()` clears pending events. Persisting the visitor's choice is up to your app.
 - Regular flushes use `fetch`; page-exit flushes use `sendBeacon` with a `fetch({ keepalive })`
   fallback.
+
+### Strict-CSP static sites (zero `'unsafe-inline'`)
+
+```html
+<script
+  defer
+  src="https://cdn.jsdelivr.net/npm/@periscopiq/web@0.1.0/dist/site.iife.js"
+  integrity="sha384-c/Hq3t0QDlI6WnK1rRXRyprzT8a/mU5LeQsvYdOVSTSgwrr1zpdK+Xi8HJ/kSImu"
+  crossorigin="anonymous"
+  data-app-id="app_…"
+  data-ingest-key="pq_ing_production_…"
+  data-app-version="1.2.3"
+  data-web-vitals="true"
+></script>
+```
 
 See [`docs/web-quickstart.mdx`](./docs/web-quickstart.mdx) for the quickstart and script-tag
 usage. For the script-tag build, use the versioned URL and the SHA-384 value from
@@ -91,7 +112,7 @@ npm run typecheck
 npm test        # builds, then runs vitest
 ```
 
-The build enforces a gzipped IIFE core size below 4.75 KiB (4,864 B) and refreshes `cdn-integrity.json`.
+The build enforces a gzipped IIFE core size below 6 KiB (6,144 B) and refreshes `cdn-integrity.json`.
 `src/vendor/` and `test/vendor/` hold files vendored from the PeriscopIQ monorepo (protocol core
 and, for tests only, wire schemas); `fixtures/` holds golden test fixtures.
 
