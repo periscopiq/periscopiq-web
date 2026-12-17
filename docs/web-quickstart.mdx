@@ -1,7 +1,7 @@
 ---
 title: Web SDK quickstart
 description: Install the Web SDK, send an event, and verify it in the Live event inspector.
-lastUpdated: 2026-11-28
+lastUpdated: 2026-12-17
 ---
 
 ## 1. Create an app and ingest key
@@ -26,18 +26,10 @@ is write-only and must never be used as a management API credential.
 
 ## 2. Install
 
-Choose either npm or the version-pinned script-tag build. The npm path is recommended for
-bundled applications.
+The Web package is available from source. Follow the [build and pack instructions](https://github.com/periscopiq/periscopiq-web#install)
+from the same checkout as this guide. Use the npm CLI to build and install the local archive.
 
-> **Availability:** `@periscopiq/web` and its CDN bundles are not published yet. These install
-> commands and versioned URLs apply after publication. For current source-checkout installation,
-> use the build-and-pack steps in the repository [README](https://github.com/periscopiq/periscopiq-web#install).
-
-### npm
-
-```sh
-npm install @periscopiq/web
-```
+### Bundled applications
 
 ```ts
 import { init, view, flush, recordWebSession } from "@periscopiq/web";
@@ -61,14 +53,20 @@ startAutomaticViews(
   recordWebSession,
 );
 
-void flush();
+await flush();
 ```
+
+Use `dryRun: true` to suppress uploads. The `debug: true` option only enables diagnostics.
+The `debug` environment still sends valid events. For coarse device classification the SDK
+may read the user-agent string locally. The SDK includes no raw user-agent string in event
+payloads.
 
 Call `init` once when your app starts. `appVersion` is required and must be a semantic version.
 The first `view` sends a static event name; do not put account names, email addresses, record IDs,
 or other user-provided values in event names or parameters. See [event names, parameters, and PII
-rules](/concepts/events/) before adding custom instrumentation. `flush()` sends the buffered event
-immediately instead of waiting for the normal batch interval.
+rules](/concepts/events/) before adding custom instrumentation. `await flush()` waits for the current queue to drain.
+For large synthetic imports, call it in small groups and inspect
+[`getQueueOverflowCount()`](../README.md#queue-and-flush-behavior).
 
 For a single-page app, `startAutomaticViews` reports the initial route and later History API
 changes. Its normalizer receives only the pathname; map routes to static names and never return
@@ -80,15 +78,16 @@ page hides or unloads.
 
 ### Script tag
 
-Use the immutable versioned URL and its matching SHA-384 Subresource Integrity value. The values
-below are for Web SDK 0.1.0; use the corresponding entries in the
-[integrity manifest](https://github.com/periscopiq/periscopiq-web/blob/main/cdn-integrity.json)
-when using a different version.
+Build this checkout and serve its `dist/*.iife.js` files from your own origin under
+`/vendor/periscopiq/`. These SHA-384 hashes apply to this checkout’s source build only.
+When upgrading, verify the files against [the corresponding integrity manifest](../cdn-integrity.json).
+For the older v0.1.0 tag, keep the [tagged files and hashes](https://github.com/periscopiq/periscopiq-web/blob/v0.1.0/cdn-integrity.json) together.
+The tag does not include the new flush behavior or overflow counter.
 
 ```html
 <script
-  src="https://cdn.jsdelivr.net/npm/@periscopiq/web@0.1.0/dist/index.iife.js"
-  integrity="sha384-f4Vuk+TDmm9xWboT2BA4bycP3tf0WFZLqYgQEH6R5iJicUBCD1Urc3He1JKtSzN9"
+  src="/vendor/periscopiq/index.iife.js"
+  integrity="sha384-GEj36JhcRkUhLz+UVDMuSWAaRWRYM1lQ8nx9S6dKjZLU4PhSd7B4AXokdVvbq0GO"
   crossorigin="anonymous"
 ></script>
 <script>
@@ -110,7 +109,7 @@ The script-tag core sends manual events. For automatic SPA views, also load the 
 
 ```html
 <script
-  src="https://cdn.jsdelivr.net/npm/@periscopiq/web@0.1.0/dist/spa.iife.js"
+  src="/vendor/periscopiq/spa.iife.js"
   integrity="sha384-CvA/7VJMB9v2pDX1uqqKdoNPebUmGSUZDcv7VvDqUz+GP3UW32qBIE2uqMd3X662"
   crossorigin="anonymous"
 ></script>
@@ -131,8 +130,8 @@ For static or multi-page sites that disallow inline `<script>` tags, load `site.
 ```html
 <script
   defer
-  src="https://cdn.jsdelivr.net/npm/@periscopiq/web@0.1.0/dist/site.iife.js"
-  integrity="sha384-c/Hq3t0QDlI6WnK1rRXRyprzT8a/mU5LeQsvYdOVSTSgwrr1zpdK+Xi8HJ/kSImu"
+  src="/vendor/periscopiq/site.iife.js"
+  integrity="sha384-Bz0aZJP6o9eyfow3FUM3jJPHyBF8b6aR25QDAT/0mvob0XyQ4vc0hBNflYEnpWYg"
   crossorigin="anonymous"
   data-app-id="app_example01"
   data-ingest-key="YOUR_PUBLIC_INGEST_KEY"

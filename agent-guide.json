@@ -35,7 +35,8 @@
         "Optional coarse desktop platform for Electron/Tauri adapters; defaults to `web`."
       ],
       ["osMajor", "Major OS version override; normally omitted."],
-      ["debug", "`true` captures events locally and sends nothing (capture-only)."]
+      ["debug", "`true` logs diagnostics. Valid events still upload unless delivery is disabled."],
+      ["dryRun", "`true` keeps events in memory and prevents uploads."]
     ],
     "notes": [
       "Ask the developer for the app ID, ingest key and app version. Never invent them and never commit a real ingest key; read it from the app's own build-time configuration.",

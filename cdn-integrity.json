@@ -1,9 +1,9 @@
 {
   "version": "0.1.0",
   "scripts": {
-    "index.iife.js": "sha384-f4Vuk+TDmm9xWboT2BA4bycP3tf0WFZLqYgQEH6R5iJicUBCD1Urc3He1JKtSzN9",
+    "index.iife.js": "sha384-GEj36JhcRkUhLz+UVDMuSWAaRWRYM1lQ8nx9S6dKjZLU4PhSd7B4AXokdVvbq0GO",
     "spa.iife.js": "sha384-CvA/7VJMB9v2pDX1uqqKdoNPebUmGSUZDcv7VvDqUz+GP3UW32qBIE2uqMd3X662",
     "web-vitals.iife.js": "sha384-vEHJclkj7r+hBkDidROfYDP76TXqVRAIYM9ctLolFVvK7UGYJjoOHMLLxRDjZVVl",
-    "site.iife.js": "sha384-c/Hq3t0QDlI6WnK1rRXRyprzT8a/mU5LeQsvYdOVSTSgwrr1zpdK+Xi8HJ/kSImu"
+    "site.iife.js": "sha384-Bz0aZJP6o9eyfow3FUM3jJPHyBF8b6aR25QDAT/0mvob0XyQ4vc0hBNflYEnpWYg"
   }
 }
