@@ -5,7 +5,18 @@ import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 
 import { validateBatch } from "../test/vendor/schemas";
 import { sendFirstEvent } from "../examples/quickstart";
-import { VERSION, event, flush, init, optIn, optOut, recordWebSession, transition, view } from "./index";
+import {
+  VERSION,
+  event,
+  flush,
+  getQueueOverflowCount,
+  init,
+  optIn,
+  optOut,
+  recordWebSession,
+  transition,
+  view,
+} from "./index";
 import { chooseWeightedVariant, variant } from "./experiments";
 import { startAutomaticViews } from "./spa";
 
@@ -93,6 +104,7 @@ describe("@periscopiq/web", () => {
     }
     expect(webQuickstart).toContain(`integrity="${cdnIntegrity.scripts["index.iife.js"]}"`);
     expect(webQuickstart).toContain(`integrity="${cdnIntegrity.scripts["spa.iife.js"]}"`);
+    expect(webQuickstart).toContain(`integrity="${cdnIntegrity.scripts["site.iife.js"]}"`);
   });
 
   it("builds declaration files for every public entry point", () => {
@@ -332,7 +344,8 @@ describe("@periscopiq/web", () => {
     for (let index = 0; index < 1_000; index += 1) recordWebSession(session);
 
     resolveFirst(new Response(null, { status: 202 }));
-    for (let turn = 0; turn < 60; turn += 1) await Promise.resolve();
+    await flush();
+    expect(getQueueOverflowCount()).toBe(990);
 
     expect(fetchMock).toHaveBeenCalledTimes(11);
   });
@@ -756,6 +769,196 @@ describe("@periscopiq/web", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  function deliveredEvents(): string[] {
+    return fetchMock.mock.calls.flatMap(([, init]) => {
+      const body = JSON.parse(init!.body as string) as { events: { name: string }[] };
+      expect(body.events.length).toBeLessThanOrEqual(100);
+      return body.events.map((row) => row.name);
+    });
+  }
+
+  it("awaits the automatic send and every queued batch across concurrent flushes", async () => {
+    const pending: ((response: Response) => void)[] = [];
+    fetchMock.mockImplementation(() => new Promise((resolve) => pending.push(resolve)));
+    init({ ...config, batchSize: 2, osMajor: 0 });
+    event("first");
+    event("second");
+    const automatic = flush();
+    event("third");
+    event("fourth");
+    const joined = flush();
+    expect(joined).toBe(automatic);
+    expect(pending).toHaveLength(1);
+    let settled = false;
+    void joined.then(() => {
+      settled = true;
+    });
+    pending[0]!(new Response(null, { status: 202 }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settled).toBe(false);
+    expect(pending).toHaveLength(2);
+    pending[1]!(new Response(null, { status: 202 }));
+    await Promise.all([automatic, joined]);
+    expect(settled).toBe(true);
+    expect(deliveredEvents()).toEqual(["first", "second", "third", "fourth"]);
+    expect(getQueueOverflowCount()).toBe(0);
+    expect(storageWrites).not.toHaveBeenCalled();
+  });
+
+  it("paces repeated awaited flushes without losing starts to automatic sends", async () => {
+    init({ ...config, osMajor: 0 });
+    for (let i = 0; i < 1000; i++) {
+      event("export_started");
+      if (i < 30) event("export_failed");
+      if (i % 20 === 19) await flush();
+    }
+    await flush();
+    const events = deliveredEvents();
+    expect(events.filter((name) => name === "export_started")).toHaveLength(1000);
+    expect(events.filter((name) => name === "export_failed")).toHaveLength(30);
+    expect(getQueueOverflowCount()).toBe(0);
+  });
+
+  it("counts evicted events without retaining a history or exposing event data", async () => {
+    init({ ...config, osMajor: 0 });
+    for (let i = 0; i < 1000; i++) {
+      event("export_started");
+      if (i < 30) event("export_failed");
+    }
+    // 25 in flight, 250 waiting. Oldest waiting events leave first.
+    expect(getQueueOverflowCount()).toBe(755);
+    await flush();
+    const events = deliveredEvents();
+    expect(events.filter((name) => name === "export_started")).toHaveLength(263);
+    expect(events.filter((name) => name === "export_failed")).toHaveLength(12);
+    expect(events.length + getQueueOverflowCount()).toBe(1030);
+    expect(storageWrites).not.toHaveBeenCalled();
+    init(config);
+    expect(getQueueOverflowCount()).toBe(0);
+  });
+
+  it("discards queued work and cancels all waiters on opt-out", async () => {
+    let release!: (response: Response) => void;
+    fetchMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+    );
+    init({ ...config, batchSize: 1, osMajor: 0 });
+    for (let i = 0; i < 20; i++) event("pending");
+    expect(getQueueOverflowCount()).toBe(9);
+    const old = flush();
+    const joined = flush();
+    optOut();
+    await Promise.all([old, joined]);
+    expect(fetchMock.mock.calls[0]![1]!.signal?.aborted).toBe(true);
+    expect(getQueueOverflowCount()).toBe(0);
+    event("suppressed");
+    optIn();
+    release(new Response(null, { status: 401 }));
+    await vi.advanceTimersByTimeAsync(0);
+    event("resumed");
+    await flush();
+    expect(deliveredEvents()).toEqual(["pending", "resumed"]);
+  });
+
+  it("keeps the same body and key across five bounded rate-limit attempts", async () => {
+    fetchMock.mockImplementation(() =>
+      Promise.resolve(new Response(null, { status: 429, headers: { "retry-after": "0" } })),
+    );
+    init({ ...config, batchSize: 1, osMajor: 0 });
+    event("limited");
+    const done = flush();
+    await vi.advanceTimersByTimeAsync(10);
+    await done;
+    await flush();
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+    expect(new Set(fetchMock.mock.calls.map(([, init]) => init!.body)).size).toBe(1);
+    const keys = fetchMock.mock.calls.map(([, init]) =>
+      new Headers(init!.headers).get("idempotency-key"),
+    );
+    expect(keys[0]).toBeTruthy();
+    expect(new Set(keys).size).toBe(1);
+    expect(getQueueOverflowCount()).toBe(0);
+  });
+
+  it.each(["seconds", "date"])(
+    "honors a long Retry-After in %s without sending early",
+    async (format) => {
+      vi.setSystemTime(new Date("2026-12-01T12:00:00Z"));
+      const value = format === "date" ? new Date(Date.now() + 61000).toUTCString() : "61";
+      fetchMock.mockResolvedValueOnce(
+        new Response(null, { status: 429, headers: { "retry-after": value } }),
+      );
+      init({ ...config, osMajor: 0, batchSize: 1 });
+      event("limited");
+      const joined = flush();
+      await vi.advanceTimersByTimeAsync(60999);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await joined;
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(fetchMock.mock.calls[0]![1]!.body).toBe(fetchMock.mock.calls[1]![1]!.body);
+    },
+  );
+
+  it("applies the final rate limit to the next batch after exhausting retries", async () => {
+    for (let i = 0; i < 5; i++)
+      fetchMock.mockResolvedValueOnce(
+        new Response(null, { status: 429, headers: { "retry-after": i === 4 ? "75" : "0" } }),
+      );
+    init({ ...config, osMajor: 0, batchSize: 1 });
+    event("limited");
+    event("next_batch");
+    const done = flush();
+    await vi.advanceTimersByTimeAsync(74999);
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+    await vi.advanceTimersByTimeAsync(1);
+    await done;
+    expect(deliveredEvents()).toEqual([...Array<string>(5).fill("limited"), "next_batch"]);
+  });
+
+  it.each(["opt-out", "GPC"])("cancels the delay, queue and counter on %s", async (mode) => {
+    fetchMock.mockResolvedValueOnce(
+      new Response(null, { status: 429, headers: { "retry-after": "3600" } }),
+    );
+    init({ ...config, osMajor: 0, batchSize: 1 });
+    for (let i = 0; i < 15; i++) event("limited");
+    const done = flush();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(getQueueOverflowCount()).toBe(4);
+    if (mode === "GPC") {
+      installBrowser(true);
+      await flush();
+    } else optOut();
+    await done;
+    expect(getQueueOverflowCount()).toBe(0);
+    expect(vi.getTimerCount()).toBe(1); // Only the SDK's regular flush interval.
+    installBrowser(false);
+    event("still_suppressed");
+    optIn();
+    event("resumed");
+    await flush();
+    expect(deliveredEvents()).toEqual(["limited", "resumed"]);
+  });
+
+  it("prevents stale retries after replacement while new events continue", async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response(null, { status: 429, headers: { "retry-after": "1" } }),
+    );
+    init({ ...config, osMajor: 0 });
+    event("old");
+    const done = flush();
+    await vi.advanceTimersByTimeAsync(1);
+    init({ ...config, osMajor: 0, endpoint: "https://next.example.test/v1/ingest" });
+    await done;
+    event("replacement");
+    await flush();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(deliveredEvents()).toEqual(["old", "replacement"]);
+  });
+
   it("reuses the same idempotency key and payload after a transient failure", async () => {
     vi.spyOn(Math, "random").mockReturnValue(0);
     fetchMock
@@ -810,13 +1013,15 @@ describe("@periscopiq/web", () => {
     expect(pending[0]?.signal?.aborted).toBe(true);
     pending[0]!.resolve(new Response(null, { status: 202 }));
     await oldFlush;
-    await flush();
+    const joined = flush();
+    expect(joined).toBe(newFlush);
     expect(pending).toHaveLength(2);
 
     pending[1]!.resolve(new Response(null, { status: 202 }));
-    await newFlush;
-    for (let turn = 0; turn < 12; turn += 1) await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(0);
     expect(pending).toHaveLength(3);
+    pending[2]!.resolve(new Response(null, { status: 202 }));
+    await Promise.all([joined, newFlush]);
     expect(JSON.parse(pending[1]!.body)).toMatchObject({
       events: [{ name: "new_config" }],
     });

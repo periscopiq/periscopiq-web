@@ -119,9 +119,12 @@ type Context = {
   appVersion: string;
   locale: string;
 };
-type PendingBatch = {
-  payload: string;
-  idempotencyKey: string;
+type Drain = {
+  done: Promise<void>;
+  finish: () => void;
+  pageExit: boolean;
+  wake?: () => void;
+  controller: AbortController;
 };
 
 type UserAgentData = {
@@ -180,20 +183,17 @@ let contextReady: Promise<void> | undefined;
 let events: WireEvent[] = [];
 let optedOut = false;
 let stopped = false;
-let flushing = false;
+let drain: Drain | undefined;
+let overflow = 0;
+let retryAt = 0;
 let generation = 0;
-let flushAbortController: AbortController | undefined;
-let pendingBatch: PendingBatch | undefined;
 let interval: ReturnType<typeof setInterval> | undefined;
 let removeListeners: (() => void) | undefined;
 const browser = (): BrowserGlobals => globalThis;
 
 const gpc = (): boolean => {
   if (browser().navigator?.globalPrivacyControl !== true) return false;
-  optedOut = true;
-  events = [];
-  pendingBatch = undefined;
-  flushAbortController?.abort();
+  optOut();
   return true;
 };
 
@@ -272,7 +272,10 @@ function copyParams(value: unknown, max = MAX_PARAM_COUNT): Record<string, Param
 function queueEvent(event: WireEvent, batchSize: number): void {
   events.push(event);
   const queueLimit = batchSize * MAX_QUEUE_BATCHES;
-  if (events.length > queueLimit) events.splice(0, events.length - queueLimit);
+  if (events.length > queueLimit) {
+    overflow += events.length - queueLimit;
+    events.splice(0, events.length - queueLimit);
+  }
 }
 
 function diagnostic(message: string): void {
@@ -480,9 +483,8 @@ export function init(options: InitOptions): void {
   const ua = nav?.userAgentData;
   const nextContext = makeContext(options, ua);
 
-  flushAbortController?.abort();
-  flushAbortController = undefined;
   generation += 1;
+  discardQueue();
   cleanup();
   config = {
     appId: options.appId,
@@ -502,9 +504,6 @@ export function init(options: InitOptions): void {
   context = nextContext;
   optedOut ||= nav?.globalPrivacyControl === true;
   stopped = false;
-  events = [];
-  pendingBatch = undefined;
-  flushing = false;
   if (options.osMajor === undefined && ua?.getHighEntropyValues !== undefined) {
     const activeGeneration = generation;
     contextReady = ua
@@ -725,124 +724,156 @@ function makePayload(active: Config, batchEvents: WireEvent[]): string {
   });
 }
 
-export async function flush(pageExit = false): Promise<void> {
+/** Number of events evicted by the memory cap since init or opt-out. */
+export function getQueueOverflowCount(): number {
+  return gpc() ? 0 : overflow;
+}
+
+function discardQueue(): void {
+  events = [];
+  overflow = 0;
+  retryAt = 0;
+  const previous = drain;
+  drain = undefined;
+  previous?.wake?.();
+  previous?.controller?.abort();
+  previous?.finish();
+}
+
+/** Join the current drain, including automatic sends and subsequent queued batches. */
+export function flush(pageExit = false): Promise<void> {
   const active = config;
-  if (
-    active === undefined ||
-    stopped ||
-    optedOut ||
-    active.dryRun ||
-    webdriverSuppressed() ||
-    flushing ||
-    (events.length === 0 && pendingBatch === undefined)
-  ) {
-    return;
+  if (!active || gpc() || stopped || optedOut || active.dryRun || webdriverSuppressed()) {
+    return Promise.resolve();
   }
-  if (gpc()) return;
-  const activeGeneration = generation;
-  flushing = true;
+  if (drain) {
+    if (pageExit) drain.pageExit = true;
+    return drain.done;
+  }
+  if (!events.length) return Promise.resolve();
+  // Install ownership before invoking browser APIs. A synchronous callback may
+  // enqueue more events or ask to flush while the first request is starting.
+  let finish!: () => void;
+  const done = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  drain = { done, finish, pageExit, controller: new AbortController() };
+  void drainQueue(active, drain);
+  return done;
+}
+
+// Retry-After is a minimum, independent of the backoff cap. Split delays
+// exceeding the browser timer range, and wake immediately after cancellation.
+async function waitForRetry(owner: Drain, delay = 0): Promise<void> {
+  const until = Math.max(retryAt, Date.now() + delay);
+  while (drain === owner && Date.now() < until) {
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, Math.min(2147483647, until - Date.now()));
+      owner.wake = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+    });
+  }
+}
+
+async function drainQueue(active: Config, owner: Drain): Promise<void> {
   try {
-    if (!pageExit && contextReady !== undefined) await contextReady;
-    if (generation !== activeGeneration) return;
-    if (optedOut || stopped || gpc()) {
-      optedOut = true;
-      events = [];
-      pendingBatch = undefined;
-      return;
-    }
-    if (pendingBatch === undefined) {
-      let batchEvents = events.slice(0, Math.min(events.length, active.batchSize));
-      let payload = makePayload(active, batchEvents);
-      while (
-        batchEvents.length > 1 &&
-        new TextEncoder().encode(payload).byteLength > MAX_BATCH_BYTES
-      ) {
-        batchEvents = batchEvents.slice(0, -1);
-        payload = makePayload(active, batchEvents);
+    if (!owner.pageExit && contextReady) await contextReady;
+    while (
+      drain === owner &&
+      events.length &&
+      !stopped &&
+      !optedOut &&
+      !webdriverSuppressed() &&
+      !gpc()
+    ) {
+      // Also honor a 429 received on the final attempt of the previous batch.
+      if (retryAt > Date.now()) {
+        await waitForRetry(owner);
+        continue;
       }
-      if (new TextEncoder().encode(payload).byteLength > MAX_BATCH_BYTES) {
-        events.shift();
-        diagnostic("too large");
-        return;
-      }
-      const idempotencyKey = createIdempotencyKey();
-      events.splice(0, batchEvents.length);
-      pendingBatch = { payload, idempotencyKey };
-    }
-    const batch = pendingBatch;
-    const { payload, idempotencyKey } = batch;
-    const nav = browser().navigator;
-    if (pageExit && typeof nav?.sendBeacon === "function") {
+      let dequeued = false;
       try {
-        const body = `${active.ingestKey}\n${idempotencyKey}\n${payload}`;
-        if (
-          nav.sendBeacon(
-            active.endpoint.replace(/\/v1\/ingest\/?$/, "/v1/ingest/beacon"),
-            new Blob([body], { type: "text/plain" }),
-          )
+        let batchEvents = events.slice(0, active.batchSize);
+        let payload = makePayload(active, batchEvents);
+        while (
+          batchEvents.length > 1 &&
+          new TextEncoder().encode(payload).byteLength > MAX_BATCH_BYTES
         ) {
-          pendingBatch = undefined;
-          return;
+          batchEvents = batchEvents.slice(0, -1);
+          payload = makePayload(active, batchEvents);
+        }
+        if (new TextEncoder().encode(payload).byteLength > MAX_BATCH_BYTES) {
+          events.shift();
+          diagnostic("too large");
+          continue;
+        }
+        const idempotencyKey = createIdempotencyKey();
+        events.splice(0, batchEvents.length);
+        dequeued = true;
+        const nav = browser().navigator;
+        if (owner.pageExit && typeof nav?.sendBeacon === "function") {
+          try {
+            const body = `${active.ingestKey}\n${idempotencyKey}\n${payload}`;
+            if (
+              nav.sendBeacon(
+                active.endpoint.replace(/\/v1\/ingest\/?$/, "/v1/ingest/beacon"),
+                new Blob([body], { type: "text/plain" }),
+              )
+            )
+              continue;
+          } catch {
+            diagnostic("beacon unavailable");
+          }
+        }
+        const result = await sendBatch({
+          url: active.endpoint,
+          apiKey: active.ingestKey,
+          idempotencyKey,
+          body: payload,
+          wait: (ms) => waitForRetry(owner, ms),
+          signal: owner.controller.signal,
+          transport: async ({ url, init }) => {
+            const response = await browser().fetch?.(url, init);
+            if (response === undefined) throw new Error("fetch unavailable");
+            if (response.status === 429 && drain === owner) {
+              const value = response.headers.get("retry-after");
+              if (value !== null) {
+                const delay = Number(value);
+                retryAt =
+                  Number.isFinite(delay) && delay >= 0
+                    ? Date.now() + 1000 * delay
+                    : Date.parse(value) || 0;
+              }
+            }
+            return response;
+          },
+          shouldContinue: () => drain === owner && !optedOut && !stopped && !gpc(),
+        });
+        if (drain !== owner) return;
+        if (result === "unauthorized") {
+          stopped = true;
+          events = [];
+          diagnostic("bad key");
+        } else if (result === "dropped") {
+          diagnostic("dropped");
         }
       } catch {
-        diagnostic("beacon unavailable");
+        if (drain !== owner) return;
+        if (!dequeued) events.shift();
+        diagnostic("flush failed");
       }
-    }
-    const controller = new AbortController();
-    flushAbortController = controller;
-    const result = await sendBatch({
-      url: active.endpoint,
-      apiKey: active.ingestKey,
-      idempotencyKey,
-      body: payload,
-      transport: async ({ url, init }) => {
-        const response = await browser().fetch?.(url, init);
-        if (response === undefined) throw new Error("fetch unavailable");
-        return response;
-      },
-      signal: controller.signal,
-      shouldContinue: () =>
-        generation === activeGeneration && pendingBatch === batch && !optedOut && !stopped,
-    });
-    if (generation !== activeGeneration) return;
-    if (result === "accepted") pendingBatch = undefined;
-    if (result === "unauthorized") {
-      stopped = true;
-      events = [];
-      diagnostic("bad key");
-    } else if (result === "dropped") {
-      diagnostic("dropped");
-    }
-    if (pendingBatch === batch) pendingBatch = undefined;
-  } catch {
-    if (generation === activeGeneration) {
-      if (pendingBatch !== undefined) pendingBatch = undefined;
-      else if (events.length > 0) events.shift();
-      diagnostic("flush failed");
     }
   } finally {
-    if (generation === activeGeneration) {
-      flushAbortController = undefined;
-      flushing = false;
-      if (
-        pendingBatch === undefined &&
-        events.length > 0 &&
-        !stopped &&
-        !optedOut &&
-        !active.dryRun &&
-        !webdriverSuppressed()
-      ) {
-        void flush(pageExit);
-      }
-    }
+    if (drain === owner) drain = undefined;
+    owner.finish();
   }
 }
 
 export function optOut(): void {
   optedOut = true;
-  events = [];
-  pendingBatch = undefined;
-  flushAbortController?.abort();
+  discardQueue();
 }
 
 /** Internal hook used by the optional SPA tracker to enqueue an aggregate boundary event. */
@@ -857,7 +888,7 @@ export function recordWebSession(session: WebSessionEvent): void {
 }
 
 export function optIn(): void {
-  if (browser().navigator?.globalPrivacyControl !== true) optedOut = false;
+  if (!gpc()) optedOut = false;
 }
 
 export default {
@@ -869,6 +900,7 @@ export default {
   value,
   transition,
   flush,
+  getQueueOverflowCount,
   optOut,
   optIn,
 };

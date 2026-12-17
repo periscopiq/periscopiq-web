@@ -81,13 +81,42 @@ Behaviour notes:
 - Regular flushes use `fetch`; page-exit flushes use `sendBeacon` with a `fetch({ keepalive })`
   fallback.
 
+### Queue and flush behavior
+
+This source checkout includes a change since the v0.1.0 tag. `await flush()` joins any
+automatic or manual send already running. It finishes after the queued batches settle or
+the operation is cancelled by opt-out, Global Privacy Control or another `init()`.
+A resolved promise does not confirm delivery. For example, a rejected batch can exhaust
+five attempts. A server’s `Retry-After` delay also applies to the next queued batch.
+
+The in-memory queue holds at most `10 × batchSize` waiting events (250 by default),
+plus one batch in flight. If a producer outruns it, the oldest waiting events are evicted.
+`getQueueOverflowCount()` returns the number of events evicted by that cap since `init()`
+or opt-out. The count excludes rejected batches and invalid or suppressed events. It stays
+local, resets on opt-out or reconfiguration and contains no payloads.
+
+For a synthetic test with 1,000 export attempts and 30 failures, pace the producer after
+initialization. A tight loop can overflow the buffer before any network response arrives.
+
+```ts
+import { event, flush, getQueueOverflowCount } from "@periscopiq/web";
+
+for (let i = 0; i < 1000; i++) {
+  event("export_started");
+  if (i < 30) event("export_failed");
+  if (i % 20 === 19) await flush();
+}
+await flush();
+console.log(getQueueOverflowCount());
+```
+
 ### Strict-CSP static sites (zero `'unsafe-inline'`)
 
 ```html
 <script
   defer
-  src="https://cdn.jsdelivr.net/npm/@periscopiq/web@0.1.0/dist/site.iife.js"
-  integrity="sha384-c/Hq3t0QDlI6WnK1rRXRyprzT8a/mU5LeQsvYdOVSTSgwrr1zpdK+Xi8HJ/kSImu"
+  src="/vendor/periscopiq/site.iife.js"
+  integrity="sha384-Bz0aZJP6o9eyfow3FUM3jJPHyBF8b6aR25QDAT/0mvob0XyQ4vc0hBNflYEnpWYg"
   crossorigin="anonymous"
   data-app-id="app_…"
   data-ingest-key="pq_ing_production_…"
@@ -97,9 +126,9 @@ Behaviour notes:
 ```
 
 See [`docs/web-quickstart.mdx`](./docs/web-quickstart.mdx) for the quickstart and script-tag
-usage. For the script-tag build, use the versioned URL and the SHA-384 value from
-[`cdn-integrity.json`](./cdn-integrity.json). Because the package is not yet on npm, the CDN
-URLs in the quickstart will not resolve until it is published.
+usage. Self-host the files built from this checkout and verify their SHA-384 values against
+[`cdn-integrity.json`](./cdn-integrity.json) in the same revision. For v0.1.0 use the
+[tagged manifest](https://github.com/periscopiq/periscopiq-web/blob/v0.1.0/cdn-integrity.json).
 
 Coding agents: see [`AGENTS.md`](./AGENTS.md) and [`llms.txt`](./llms.txt). Full documentation
 is at https://docs.periscopiq.com.

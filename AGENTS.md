@@ -48,7 +48,8 @@ init({
 | `deviceClass`          | Coarse class override; normally omitted.                                                                                |
 | `platform`             | Optional coarse desktop platform for Electron/Tauri adapters; defaults to `web`.                                        |
 | `osMajor`              | Major OS version override; normally omitted.                                                                            |
-| `debug`                | `true` captures events locally and sends nothing (capture-only).                                                        |
+| `debug`                | `true` logs diagnostics. Valid events still upload unless delivery is disabled.                                         |
+| `dryRun`               | `true` keeps events in memory and prevents uploads.                                                                     |
 
 - Ask the developer for the app ID, ingest key and app version. Never invent them and never commit a real ingest key; read it from the app's own build-time configuration.
 - Call `init` once at application start, before the first event.
@@ -187,8 +188,7 @@ value("checkout_total", 42, { unit: "usd", params: { currency: "eur" } });
 
 ## 9. Verify with Live Tail
 
-1. Configure with `environment: "debug"` (test traffic) and run the app. Do not set `debug: true`
-   for this step: it captures events locally and sends nothing.
+1. Configure with `environment: "debug"` (test traffic) and run the app. `debug: true` only enables diagnostics. Leave `dryRun` off to allow uploads.
 2. Open **Live Tail** for the app in the PeriscopIQ dashboard and trigger each planned event.
 3. Accepted events appear with normalized dimensions and scrubbed params. Rejected events show
    reason codes only, never values. Live Tail forwards at most five events and stores nothing.
